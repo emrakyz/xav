@@ -1,0 +1,100 @@
+# nasm flags according to build.rs; relapaths to this dir, asm-lsp
+[default_config]
+assembler = "nasm"
+instruction_set = "x86-64"
+
+[default_config.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/srun.asm"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx512/", "-Iasm/avx512/ds2/", "-DPC=384"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx512/scal.asm"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx512/", "-Iasm/avx512/ds2/", "-DPC=384", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx512/ds2"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx512/", "-Iasm/avx512/ds2/", "-DPC=384", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx2/scal.asm"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx2/", "-Iasm/avx2/ds2/", "-DPC=192", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx2/ds2"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx2/", "-Iasm/avx2/ds2/", "-DPC=192", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx512/pq2"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx512/pq2/", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx2/pq2"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/", "-Iasm/avx2/pq2/", "-DM=11"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx512/gn"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/avx512/gn/"]
+diagnostics = true
+default_diagnostics = false
+
+[[project]]
+path = "asm/avx2/gn"
+assembler = "nasm"
+instruction_set = "x86-64"
+[project.opts]
+compiler = "nasm"
+compile_flags_txt = ["-felf64", "-gdwarf", "-o", "/dev/null", "-Iasm/avx2/gn/"]
+diagnostics = true
+default_diagnostics = false

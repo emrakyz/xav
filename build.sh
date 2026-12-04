@@ -536,7 +536,7 @@ build_ffmpeg() {
         --strip="${STRIP}" \
         --extra-cflags="${CFLAGS}${hw_cflags}" \
         --extra-cxxflags="${CXXFLAGS}${hw_cflags}" \
-        --extra-ldflags="-fuse-ld=lld -flto=thin${hw_ldflags}" \
+        --extra-ldflags="-fuse-ld=lld -flto=full${hw_ldflags}" \
         --disable-shared \
         --enable-static \
         --pkg-config-flags="--static" \
@@ -1323,11 +1323,11 @@ setup_toolchain() {
     export VULKAN_SDK="${BUILD_DIR}/vulkan/install"
 
     export COMMON_FLAGS="-O3 -ffast-math -march=native -mtune=native \
-	-flto=thin -fno-semantic-interposition \
+	-flto=full -fno-semantic-interposition \
 	-fno-stack-protector -fno-stack-clash-protection -fno-sanitize=all \
 	-fno-dwarf2-cfi-asm -fno-pic -fno-pie -fno-unwind-tables \
 	-fno-asynchronous-unwind-tables -fno-plt -fno-stack-check \
-	-fno-threadsafe-statics -mno-vzeroupper -mno-retpoline -mno-lvi-cfi \
+	-fno-threadsafe-statics -mno-retpoline -mno-lvi-cfi \
 	-mharden-sls=none -mno-lvi-hardening -ftls-model=local-exec \
 	-fno-use-cxa-atexit -D_FORTIFY_SOURCE=0 -fvisibility=hidden -fvisibility-inlines-hidden -fwhole-program-vtables"
     export CFLAGS="${COMMON_FLAGS}"

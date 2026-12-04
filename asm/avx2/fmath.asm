@@ -1,19 +1,25 @@
 %include "dav1d_x86inc.asm"
 
 SECTION_RODATA 64
-fm32:   dd 0x007FFFFF, 0, 0, 0
-s2f32:  dd 0x003504F3, 0, 0, 0
-b23:    dd 0x00800000, 0, 0, 0
-h32:    dd 0x3F000000, 0, 0, 0
-i127:   dd 127, 0, 0, 0
-one32:  dd 0x3F800000, 0, 0, 0
-c5th:   dd 0x3E4CCCCD
-c3rd:   dd 0x3EAAAAAB
-l2e32:  dd 0x3FB8AA3B
-ln232:  dd 0x3F317218
-e5:     dd 0x3C088889
-e4:     dd 0x3D2AAAAB
-e3:     dd 0x3E2AAAAB
+ic:     dq 0x3FEF07C1F07C1F08, 0x3FED41D41D41D41D, 0x3FEBACF914C1BAD0, 0x3FEA41A41A41A41A
+        dq 0x3FE8F9C18F9C18FA, 0x3FE7D05F417D05F4, 0x3FE6C16C16C16C17, 0x3FE5C9882B931057
+        dq 0x3FE4E5E0A72F0539, 0x3FE4141414141414, 0x3FE3521CFB2B78C1, 0x3FE29E4129E4129E
+        dq 0x3FE1F7047DC11F70, 0x3FE15B1E5F75270D, 0x3FE0C9714FBCDA3B, 0x3FE0410410410410
+lc:     dq 0xC0A03EC64CC849AA, 0xC0A03E0EE3DC6BFB, 0xC0A03D7E2274355E, 0xC0A03D0FF62A1B96
+        dq 0xC0A03CC0E918D413, 0xC0A03C8E04040658, 0xC0A03C74B74B3D16, 0xC0A03C72C8E10CC9
+        dq 0xC0A03C8646050278, 0xC0A03CAD77D909FC, 0xC0A03CE6DA295492, 0xC0A03D3113E9A297
+        dq 0xC0A03D8AF10A2285, 0xC0A03DF35D5CC0F9, 0xC0A03E69605462A4, 0xC0A03EEC1973D393
+ex:     dq 0x3FF0000000000000, 0x3FEFB5586CF9890F, 0x3FEF72B83C7D517B, 0x3FEF387A6E756238
+        dq 0x3FEF06FE0A31B715, 0x3FEEDEA64C123422, 0x3FEEBFDAD5362A27, 0x3FEEAB07DD485429
+        dq 0x3FEEA09E667F3BCD, 0x3FEEA11473EB0187, 0x3FEEACE5422AA0DB, 0x3FEEC49182A3F090
+        dq 0x3FEEE89F995AD3AD, 0x3FEF199BDD85529C, 0x3FEF5818DCFBA487, 0x3FEFA4AFA2A490DA
+d1:     dq 0x405716FF873041DF
+d2:     dq 0xC05152218688AF5C
+d3:     dq 0x403ECBBE80476A08
+d4:     dq 0xC01718E60C519D72
+e0:     dq 0x3FA62E4326E3B617
+e1:     dq 0x3F4EBF0A7AE98D84
+e2:     dq 0x3EECE261F4F72AA6
 fmask:  dq 0x000FFFFFFFFFFFFF, 0
 s2frac: dq 0x0006A09E667F3BCD, 0
 bit52:  dq 0x0010000000000000, 0
@@ -29,44 +35,43 @@ l102:   dq 0x3FD34413509F79FF
 SECTION .text
 
 INIT_XMM avx2
-cglobal powf32, 0, 0, 6
-    vpand        xmm3, xmm0, [fm32]
-    vpsrld       xmm2, xmm0, 23
-    vpor         xmm4, xmm3, [h32]
-    vpcmpgtd     xmm0, xmm3, [s2f32]
-    vpandn       xmm3, xmm0, [b23]
-    vpsubd       xmm2, xmm2, [i127]
-    vpor         xmm4, xmm4, xmm3
-    vcvtdq2ps    xmm2, xmm2
-    vmovss       xmm3, [one32]
-    vandps       xmm0, xmm0, xmm3
-    vaddss       xmm2, xmm2, xmm0
-    vsubss       xmm5, xmm4, xmm3
-    vaddss       xmm4, xmm4, xmm3
-    vdivss       xmm5, xmm5, xmm4
-    vmulss       xmm4, xmm5, xmm5
-    vmovss       xmm0, [c5th]
-    vfmadd213ss  xmm0, xmm4, [c3rd]
-    vfmadd213ss  xmm0, xmm4, xmm3
-    vaddss       xmm5, xmm5, xmm5
-    vmulss       xmm5, xmm5, xmm0
-    vfmadd132ss  xmm5, xmm2, [l2e32]
-    vmulss       xmm5, xmm5, xmm1
-    vroundss     xmm3, xmm5, xmm5, 8
-    vcvtps2dq    xmm2, xmm3
-    vsubss       xmm5, xmm5, xmm3
-    vpslld       xmm2, xmm2, 23
-    vpaddd       xmm2, xmm2, [one32]
-    vmulss       xmm5, xmm5, [ln232]
-    vmulss       xmm4, xmm5, xmm5
-    vmovss       xmm0, [e5]
-    vfmadd213ss  xmm0, xmm5, [e4]
-    vmovss       xmm3, [e3]
-    vfmadd213ss  xmm3, xmm5, [h32]
-    vfmadd213ss  xmm0, xmm4, xmm3
-    vaddss       xmm5, xmm5, [one32]
-    vfmadd213ss  xmm0, xmm4, xmm5
-    vmulss       xmm0, xmm0, xmm2
+cglobal powf32, 0, 4, 6
+    vmovd        r0d, xmm0
+    vcvtss2sd    xmm0, xmm0, xmm0
+    vcvtss2sd    xmm1, xmm1, xmm1
+    shr          r0d, 19
+    mov          r1d, r0d
+    and          r1d, 15
+    lea          r2, [ic]
+    vandpd       xmm2, xmm0, [fmask]
+    vorpd        xmm2, xmm2, [one]
+    vcvtsi2sd    xmm0, xmm0, r0d
+    vmulsd       xmm2, xmm2, [r2 + r1 * 8]
+    vaddsd       xmm0, xmm0, [r2 + r1 * 8 + 128]
+    vmulsd       xmm3, xmm2, xmm2
+    vmovsd       xmm4, [d2]
+    vfmadd213sd  xmm4, xmm2, [d1]
+    vmovsd       xmm5, [d4]
+    vfmadd213sd  xmm5, xmm2, [d3]
+    vfmadd213sd  xmm5, xmm3, xmm4
+    vfmadd213sd  xmm5, xmm2, xmm0
+    vmulsd       xmm0, xmm5, xmm1
+    vroundsd     xmm2, xmm0, xmm0, 9
+    vcvttsd2si   r3, xmm2
+    vsubsd       xmm2, xmm0, xmm2
+    mov          r1d, r3d
+    and          r1d, 15
+    shl          r3, 48
+    add          r3, [r2 + r1 * 8 + 256]
+    test         r0d, r0d
+    cmovz        r3, r0
+    vmovq        xmm3, r3
+    vmovsd       xmm4, [e2]
+    vfmadd213sd  xmm4, xmm2, [e1]
+    vfmadd213sd  xmm4, xmm2, [e0]
+    vfmadd213sd  xmm4, xmm2, [one]
+    vmulsd       xmm4, xmm4, xmm3
+    vcvtsd2ss    xmm0, xmm4, xmm4
     RET
 
 cglobal log10, 0, 0, 6
