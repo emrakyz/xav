@@ -499,6 +499,13 @@ build_ffmpeg() {
 
     cd "${BUILD_DIR}/FFmpeg"
 
+    # vulkan-headers removed VK_KHR_portability_subset; ffmpeg still references that
+    grep -q 'ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME' libavutil/hwcontext_vulkan.c || sed -i '/^static const VulkanOptExtension optional_device_exts\[\] = {$/i\
+#ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME\
+#define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
+#endif\
+' libavutil/hwcontext_vulkan.c
+
     local hw_args=() hw_cflags="" hw_ldflags=""
 
     [[ "${HW}" == cuda ]] && {
