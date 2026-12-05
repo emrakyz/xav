@@ -1233,6 +1233,9 @@ void xav_x264_setup( x264_param_t *param )\
     h->quantf = xav_fns.quantf[h->param.i_cqm_preset != X264_CQM_FLAT];' encoder/encoder.c
     }
 
+    # full lto 64B stack flag conflicts with ffmpeg 16B; keep the abi's 16
+    sed -i "s/cc_check '' -mpreferred-stack-boundary=6 ;/false ;/; s/cc_check '' -mstack-alignment=64 ;/false ;/" configure
+
     ./configure \
         --disable-cli \
         --enable-static \
