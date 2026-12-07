@@ -204,7 +204,8 @@ pub fn mux_mkv(
     let n_frames = arena.len() as u64;
     let n_bytes: u64 = arena.iter().map(|b| b.len as u64).sum();
     let dur_ms = n_frames as f64 * 1000.0 * f64::from(fps_den) / f64::from(fps_num);
-    let dur_ns = n_frames * 1_000_000_000 * u64::from(fps_den) / u64::from(fps_num);
+    let dur_ns =
+        (u128::from(n_frames) * 1_000_000_000 * u128::from(fps_den) / u128::from(fps_num)) as u64;
     let frame_dur_ns = 1_000_000_000 * u64::from(fps_den) / u64::from(fps_num);
     // n_bytes*8*1e9 overflows u64 over 2.3G
     let bps = (u128::from(n_bytes) * 8 * 1_000_000_000)
