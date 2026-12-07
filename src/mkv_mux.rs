@@ -5,6 +5,7 @@ use alloc::{borrow::ToOwned as _, string::String, vec::Vec};
 use core::arch::x86_64::_mm_sfence;
 use core::{
     hint::cold_path,
+    mem::take,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -1091,8 +1092,7 @@ impl Mux<'_> {
             acc += region.0.len();
             cur.push(region);
             if acc >= per && batches.len() + 1 < nthr {
-                batches.push(cur);
-                cur = Vec::new();
+                batches.push(take(&mut cur));
                 acc = 0;
             }
         }

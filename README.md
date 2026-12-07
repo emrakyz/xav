@@ -3,9 +3,10 @@
 - A complete framework
 - Lowest (V)RAM
 - Auto & Biased
-- **NO** crates/libs & stdlib
-- **NO** system-side dependency
+- **NO** crates/(std)libs
+- **NO** system-side deps
 - **NO** `VapourSynth`/`FFmpeg`/CLI call
+- **NO** source plugin
 
 ## Feats
 - Zones
@@ -21,7 +22,7 @@
 - Perfect/true area scale in linear light
 - **Pipe**: `cmd - | xav i.mkv`: **Slower** than native
 - Target quality: [CVVDP](https://achapiro.github.io/Man24/man24.pdf) & [Butteraugli](https://github.com/google/butteraugli) & [SSIMU2](https://github.com/cloudinary/ssimulacra2)
-- Opus with auto rate calc & downmix & loud-norm ([AC-4 std](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf))
+- Opus w/ auto rate calc & downmix & loud-norm ([AC-4 std](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf))
 
 ## How
 ```

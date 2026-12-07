@@ -171,7 +171,7 @@ detect_deps() {
 ensure_rustup_nightly() {
     command -v rustup > /dev/null 2>&1 || return 0
 
-    # pin nightly for this script regardless of the user's machine
+    # pin nightly for script regardless of user machine
     export RUSTUP_TOOLCHAIN="nightly"
 
     rustup toolchain list 2> /dev/null | grep -q '^nightly' || {
@@ -363,6 +363,17 @@ build_dav1d() {
     : > "${logfile}"
 
     cd "${BUILD_DIR}/dav1d"
+
+    # release trim_dsp forces march tiers on & mask ones above
+    # slow gather is uarch trait MUST stay runtime
+    sed -i 's|^    unsigned flags = dav1d_cpu_flags \& dav1d_cpu_flags_mask;$|&\
+    flags \&= dav1d_get_default_cpu_flags() \| DAV1D_X86_CPU_FLAG_SLOW_GATHER; /* xav: -march tier */|' src/cpu.h
+    grep -q 'xav: -march tier' src/cpu.h || {
+        loginf r "dav1d cpu.h anchor moved"
+        exit 1
+    }
+    split_x86inc src/ext/x86/x86inc.asm src
+
     meson setup build --default-library=static \
         --buildtype=release \
         -Denable_tools=false \
@@ -500,11 +511,38 @@ build_ffmpeg() {
     cd "${BUILD_DIR}/FFmpeg"
 
     # vulkan-headers removed VK_KHR_portability_subset; ffmpeg still references that
-    grep -q 'ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME' libavutil/hwcontext_vulkan.c || sed -i '/^static const VulkanOptExtension optional_device_exts\[\] = {$/i\
+    sed -i '/^static const VulkanOptExtension optional_device_exts\[\] = {$/i\
 #ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME\
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
 #endif\
 ' libavutil/hwcontext_vulkan.c
+
+    # av_get_cpu_flags() as consts; init code folds
+    # untaken tiers lose their ref. slow gather stays runtime in
+    # out of line probe; const wrapper inlines in every init
+    sed -i '/^int av_get_cpu_flags(void)$/,/^}$/{
+s/^int av_get_cpu_flags(void)$/static __attribute__((noinline)) int xav_ff_cpu_runtime(void)/
+/^}$/a\
+\
+__attribute__((always_inline)) int av_get_cpu_flags(void)\
+{\
+    return XAV_FF_CPU | (xav_ff_cpu_runtime() \& AV_CPU_FLAG_SLOW_GATHER);\
+}
+}' libavutil/cpu.c
+    grep -q xav_ff_cpu_runtime libavutil/cpu.c || {
+        loginf r "FFmpeg cpu.c anchor moved"
+        exit 1
+    }
+    use_isa_header libavutil/cpu.c
+    split_x86inc libavutil/x86/x86inc.asm libavcodec libavutil libswresample
+
+    # tiers above march are not assembled
+    local isa_args=()
+    target_avx512 || isa_args+=(--disable-avx512)
+    target_avx512icl || isa_args+=(--disable-avx512icl)
+    target_has AES || isa_args+=(--disable-aesni)
+    target_has XOP || isa_args+=(--disable-xop)
+    target_has FMA4 || isa_args+=(--disable-fma4)
 
     local hw_args=() hw_cflags="" hw_ldflags=""
 
@@ -639,6 +677,7 @@ build_ffmpeg() {
         --enable-parser=flac \
         --enable-bsf=extract_extradata \
         --enable-demuxer=ogg \
+        "${isa_args[@]}" \
         "${hw_args[@]}" >> "${logfile}" 2>&1
 
     make -j"$(nproc)" >> "${logfile}" 2>&1
@@ -672,6 +711,8 @@ build_opus() {
         -DOPUS_BUILD_TESTING=OFF \
         -DOPUS_BUILD_SHARED_LIBRARY=OFF \
         -DOPUS_BUILD_PROGRAMS=OFF \
+        -DOPUS_X86_PRESUME_SSE4_1=ON \
+        -DOPUS_X86_PRESUME_AVX2=ON \
         -DOPUS_ENABLE_FLOAT_API=ON >> "${logfile}" 2>&1
     ninja -C build >> "${logfile}" 2>&1
     ninja -C build install >> "${logfile}" 2>&1 && {
@@ -724,7 +765,7 @@ build_svtav1() {
     return_error = svt_shared_setup(scs);\
     if (return_error != EB_ErrorNone)\
         return return_error;' Source/Lib/Globals/enc_handle.c
-    grep -q init_shared_rtcd Source/Lib/Globals/enc_handle.c || sed -i '/^DEFINE_ONCE(global_tables_once);$/a\
+    sed -i '/^DEFINE_ONCE(global_tables_once);$/a\
 \
 static uint64_t          shared_cpu_flags;\
 static uint32_t          shared_geom_idx;\
@@ -766,8 +807,95 @@ static EbErrorType svt_shared_setup(SequenceControlSet *scs) {\
     sed -i 's|handle->scs_instance->scs->blk_geom_mds != NULL) {|handle->scs_instance->scs->blk_geom_mds != NULL \&\& handle->scs_instance->scs->blk_geom_mds != shared_blk_geom) {|' Source/Lib/Globals/enc_handle.c
     sed -i 's/^    if (p_handle == NULL || config_ptr == NULL) {$/    if (p_handle == NULL) {/' Source/Lib/Globals/enc_handle.c
     sed -i 's|^        return_error = svt_av1_set_default_params(config_ptr);$|        return_error = config_ptr ? svt_av1_set_default_params(config_ptr) : EB_ErrorNone;|' Source/Lib/Globals/enc_handle.c
-    grep -q avx2 /proc/cpuinfo && sed -i '/^#ifndef CONFIG_X86_AVX2_IS_GUARANTEED$/,/^#endif$/s/       0$/       1/' Source/API/EbConfigMacros.h
+    sed -i '/^#ifndef CONFIG_X86_AVX2_IS_GUARANTEED$/,/^#endif$/s/       0$/       1/' Source/API/EbConfigMacros.h
     sed -i 's|^        SET_FUNCTIONS_X86(ptr, neon, neon_dotprod, neon_i8mm, sve, sve2) *\\$|        SET_FUNCTIONS_X86(ptr, mmx, sse, sse2, sse3, ssse3, sse4_1, sse4_2, avx, avx2, avx512) \\|' Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c
+
+    # rtcd flags = march const: every SET_FUNCTIONS chain folds to
+    # 1 tier it lands on & lto drops rest; same for direct avx512 calls
+    sed -i 's|^    flags \&= svt_aom_get_cpu_flags_to_use();$|    flags = XAV_SVT_CPU; /* xav: -march tier */|' Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c
+    sed -i '/^    svt_aom_use_avx512 = (flags \& EB_CPU_FLAGS_AVX512F) != 0;$/d' Source/Lib/Codec/aom_dsp_rtcd.c
+    sed -i 's|^RTCD_EXTERN bool svt_aom_use_avx512;$|&\
+#define svt_aom_use_avx512 XAV_AVX512 /* xav: -march tier */|' Source/Lib/Codec/aom_dsp_rtcd.h
+    grep -q 'xav: -march tier' Source/Lib/Codec/aom_dsp_rtcd.c && grep -q 'xav: -march tier' Source/Lib/Codec/common_dsp_rtcd.c &&
+        grep -q 'xav: -march tier' Source/Lib/Codec/aom_dsp_rtcd.h && ! grep -q '^    svt_aom_use_avx512 = ' Source/Lib/Codec/aom_dsp_rtcd.c || {
+        loginf r "SVT-AV1 rtcd anchors moved"
+        exit 1
+    }
+    use_isa_header Source/Lib/Codec/aom_dsp_rtcd.h Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c
+    split_x86inc Source/Lib/ASM_SSE2/x86inc.asm Source/Lib
+
+    # ModeDecisionContext is alignof 32 came from plain calloc 16B (SIGSEGV full_loop_core)
+    sed -i '/^\/\/ Returns 0 in case of overflow of nmemb \* size.$/i\
+#define XAV_SVT_ALIGN(p) (__alignof__(*(p)) > 16 ? __alignof__(*(p)) : 0)\
+static inline void* xav_svt_aligned(size_t align, size_t size, int zero) {\
+    void* p = aligned_alloc(align, size);\
+    if (p \&\& zero)\
+        __builtin_memset(p, 0, size);\
+    return p;\
+}\
+#define XAV_SVT_MALLOC(p, size) \\\
+    (XAV_SVT_ALIGN(p) ? xav_svt_aligned(XAV_SVT_ALIGN(p), (size), 0) : svt_malloc(size))\
+#define XAV_SVT_CALLOC(p, count, size) \\\
+    (XAV_SVT_ALIGN(p) ? xav_svt_aligned(XAV_SVT_ALIGN(p), (size_t)(count) * (size), 1) : svt_calloc((count), (size)))\
+' Source/Lib/Codec/svt_malloc.h
+    sed -i 's|void\* malloced_p = svt_malloc(size);|void* malloced_p = XAV_SVT_MALLOC(pointer, size);|; s|pointer = svt_calloc(count, size);|pointer = XAV_SVT_CALLOC(pointer, count, size);|' Source/Lib/Codec/svt_malloc.h
+    grep -q 'XAV_SVT_MALLOC(pointer, size)' Source/Lib/Codec/svt_malloc.h && grep -q 'XAV_SVT_CALLOC(pointer, count, size)' Source/Lib/Codec/svt_malloc.h || {
+        loginf r "SVT-AV1 svt_malloc.h anchors moved"
+        exit 1
+    }
+
+    # fix SB-size
+    sed -i -e '/^    \/\/ when resize mode is used, use sb 64 because of a r2r when 128 is used$/,/^    if (scs->super_block_size == 128) {$/d' \
+        -e '/^        scs->seq_header.sb_size      = BLOCK_128X128;$/,/^    } else {$/d' \
+        -e '/^        scs->seq_header.sb_size      = BLOCK_64X64;$/,/^    }$/c\
+    scs->super_block_size        = 64;\
+    scs->seq_header.sb_size      = BLOCK_64X64;\
+    scs->sb_size                 = 64;\
+    scs->seq_header.sb_mi_size   = 16; // Size of the superblock in units of MI blocks\
+    scs->seq_header.sb_size_log2 = 4;' Source/Lib/Globals/enc_handle.c
+    grep -q '^    scs->super_block_size        = 64;$' Source/Lib/Globals/enc_handle.c &&
+        ! grep -q 'BLOCK_128X128;$\|super_block_size = 128;$' Source/Lib/Globals/enc_handle.c || {
+        loginf r "SVT-AV1 superblock anchors moved"
+        exit 1
+    }
+
+    # init & teardown parks
+    # 10-bit, 4:2:0 &  64x64 sb; no lock & no clearing must be true
+    sed -i '/^typedef struct EncDecSet {$/,/^} EncDecSet;$/s|^    uint16_t                        init_b64_total_count;$|&\
+    struct EncDecSet*               xav_next;|' Source/Lib/Codec/pcs.h
+    sed -i 's|^EbErrorType svt_aom_recon_coef_creator(EbPtr\* object_dbl_ptr, EbPtr object_init_data_ptr);$|&\
+void        svt_aom_recon_coef_park(EbPtr p);|' Source/Lib/Codec/pcs.h
+    sed -i '/^EbErrorType svt_aom_recon_coef_creator(EbPtr\* object_dbl_ptr, EbPtr object_init_data_ptr) {$/,/^}$/c\
+static __thread EncDecSet* xav_recon_coef_parked;\
+\
+void svt_aom_recon_coef_park(EbPtr p) {\
+    EncDecSet* obj        = p;\
+    obj->xav_next         = xav_recon_coef_parked;\
+    xav_recon_coef_parked = obj;\
+}\
+\
+static __attribute__((noinline)) EbErrorType recon_coef_new(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr) {\
+    EncDecSet* obj;\
+    EB_NEW(obj, recon_coef_ctor, object_init_data_ptr);\
+    *object_dbl_ptr = obj;\
+    return EB_ErrorNone;\
+}\
+\
+EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_data_ptr) {\
+    EncDecSet* obj = xav_recon_coef_parked;\
+    if (!obj)\
+        return recon_coef_new(object_dbl_ptr, object_init_data_ptr);\
+    xav_recon_coef_parked = obj->xav_next;\
+    *object_dbl_ptr       = obj;\
+    return EB_ErrorNone;\
+}' Source/Lib/Codec/pcs.c
+    sed -i '/^ *svt_aom_recon_coef_creator,$/,/^ *NULL,$/s|NULL,$|svt_aom_recon_coef_park,|' Source/Lib/Globals/enc_handle.c
+    grep -q xav_next Source/Lib/Codec/pcs.h && grep -q svt_aom_recon_coef_park Source/Lib/Codec/pcs.h &&
+        grep -q xav_recon_coef_parked Source/Lib/Codec/pcs.c &&
+        grep -q 'svt_aom_recon_coef_park,$' Source/Lib/Globals/enc_handle.c || {
+        loginf r "SVT-AV1 recon/coeff park anchors moved"
+        exit 1
+    }
 
     sed -i 's|^    if (scs->static_config.encoder_bit_depth == EB_EIGHT_BIT) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
     sed -i 's|^    if (validate_on_the_fly_settings(p_buffer,scs, enc_handle_ptr->scs_instance->config_mutex)) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
@@ -781,7 +909,7 @@ static EbErrorType svt_shared_setup(SequenceControlSet *scs) {\
     rm -f "${pgo_dir}/i.webm"
 
     cd Build/linux
-    grep -q avx512f /proc/cpuinfo && HAS_512="enable-avx512" || HAS_512="disable-avx512"
+    target_avx512 && HAS_512="enable-avx512" || HAS_512="disable-avx512"
     export LLVM_PROFILE_FILE="${pgo_dir}/%p.profraw"
     loginf b "SVT-AV1 PGO generate"
     ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-gen -- -DCMAKE_C_FLAGS="${CFLAGS}" >> "${logfile}" 2>&1
@@ -813,12 +941,12 @@ build_avm() {
     git fetch origin av2-enc:av2-enc > /dev/null 2>&1
     git switch av2-enc > /dev/null 2>&1
 
-    grep -q tls_part_split av2/encoder/part_split_prune_tflite.cc || sed -i '/^static void ensure_tflite_init(void \*\*context, MODEL_TYPE model_type) {$/i\
+    sed -i '/^static void ensure_tflite_init(void \*\*context, MODEL_TYPE model_type) {$/i\
 static thread_local PartSplitContext *tls_part_split;' av2/encoder/part_split_prune_tflite.cc
     sed -i 's|^  if (\*context == nullptr) \*context = new PartSplitContext();$|  if (*context == nullptr) {\n    if (tls_part_split == nullptr) tls_part_split = new PartSplitContext();\n    *context = tls_part_split;\n  }|' av2/encoder/part_split_prune_tflite.cc
     sed -i '/^extern "C" void av2_part_prune_tflite_close(void \*\*context) {$/,/^}$/c\
 extern "C" void av2_part_prune_tflite_close(void **context) { *context = nullptr; }' av2/encoder/part_split_prune_tflite.cc
-    grep -q tls_dip av2/encoder/intra_dip_mode_prune_tflite.cc || sed -i '/^static void ensure_tflite_init(void \*\*context, int model_index) {$/i\
+    sed -i '/^static void ensure_tflite_init(void \*\*context, int model_index) {$/i\
 static thread_local DipContext *tls_dip;' av2/encoder/intra_dip_mode_prune_tflite.cc
     sed -i 's|^    \*context = new DipContext();$|    if (tls_dip == nullptr) tls_dip = new DipContext();\n    *context = tls_dip;|' av2/encoder/intra_dip_mode_prune_tflite.cc
     sed -i '/^extern "C" void intra_dip_mode_prune_close(void \*\*context) {$/,/^}$/c\
@@ -829,13 +957,14 @@ extern "C" void intra_dip_mode_prune_close(void **context) { *context = nullptr;
     sed -i '\|generic/avm_scale.c"$|d;\|generic/gen_scalers.c"$|d' avm_scale/avm_scale.cmake
 
     sed -i 's/^#if ARCH_X86 || ARCH_X86_64$/#if 0/' avm/src/avm_encoder.c
+    split_x86inc third_party/x86inc/x86inc.asm avm_dsp av2 avm_ports avm_util
     sed -i 's/if (!ctx || (img \&\& !duration))/if (0)/' avm/src/avm_encoder.c
     sed -i 's/if (!ctx->iface || !ctx->priv)/if (0)/g' avm/src/avm_encoder.c
     sed -i 's/if (!(ctx->iface->caps \& AVM_CODEC_CAP_ENCODER))/if (0)/g' avm/src/avm_encoder.c
     sed -i 's/if (!iter)/if (0)/' avm/src/avm_encoder.c
     sed -i 's|^                                    const avm_image_t \*img) {$|                                    const avm_image_t *img) { return AVM_CODEC_OK;|' av2/av2_cx_iface.c
     sed -i 's|^                                       const struct av2_extracfg \*extra_cfg) {$|                                       const struct av2_extracfg *extra_cfg) { return AVM_CODEC_OK;|' av2/av2_cx_iface.c
-    grep -q '^    if (ctx->cx_data == NULL) {$' av2/av2_cx_iface.c || sed -i '/^static avm_codec_err_t encoder_encode(/,/^    if (res == AVM_CODEC_OK) {$/s|^    if (res == AVM_CODEC_OK) {$|    if (ctx->cx_data == NULL) {|' av2/av2_cx_iface.c
+    sed -i '/^static avm_codec_err_t encoder_encode(/,/^    if (res == AVM_CODEC_OK) {$/s|^    if (res == AVM_CODEC_OK) {$|    if (ctx->cx_data == NULL) {|' av2/av2_cx_iface.c
 
     cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -860,7 +989,25 @@ extern "C" void intra_dip_mode_prune_close(void **context) { *context = nullptr;
         -DCONFIG_SPATIAL_RESAMPLING=0 \
         -DCONFIG_12BIT_PROFILE=0 \
         -DCONFIG_DENOISE=0 \
+        -DENABLE_AVX512="$(target_avx512 && echo 1 || echo 0)" \
         -DCONFIG_TENSORFLOW_LITE=1 >> "${logfile}" 2>&1
+
+    # tflite deps unpacked by conf above
+    # isa tests read -march const; lto keeps 1 kernel tier
+    local xnn
+    for xnn in build/XNNPACK/src/configs/*.c; do
+        grep -q 'hardware_config->use_x86_' "${xnn}" || continue
+        sed -i -E 's/hardware_config->use_x86_([a-z0-9_]+)/XAV_XNN_\U\1/g' "${xnn}"
+        use_isa_header "${xnn}"
+    done
+    # ruy compile only one x86 march path
+    sed -i 's@^constexpr Path kDefaultArchPaths = Path::kAvx | Path::kAvx2Fma | Path::kAvx512;$@constexpr Path kDefaultArchPaths = XAV_AVX512 ? Path::kAvx512 : Path::kAvx2Fma; /* xav: -march tier */@' build/ruy/ruy/path.h
+    grep -q 'xav: -march tier' build/ruy/ruy/path.h && ! grep -rq 'hardware_config->use_x86_' build/XNNPACK/src/configs || {
+        loginf r "AVM tflite (xnnpack/ruy) anchors moved"
+        exit 1
+    }
+    use_isa_header build/ruy/ruy/path.h
+
     ninja -C build avm >> "${logfile}" 2>&1
 
     {
@@ -902,10 +1049,8 @@ build_vvenc() {
     sed -i 's/if ( vvenc_init_config_parameter(&m_cVVEncCfg) )/if ( !m_cVVEncCfg.m_configDone \&\& vvenc_init_config_parameter(\&m_cVVEncCfg) )/' source/Lib/vvenc/vvencimpl.cpp
     sed -i '/malloc_trim(0);/d' source/Lib/vvenc/vvencimpl.cpp
     sed -i 's/! xConvertVerifyYUVBuffer( pcYUVBuffer )/false/' source/Lib/vvenc/vvencimpl.cpp
-    grep -q 'false && !m_bInitialized' source/Lib/vvenc/vvencimpl.cpp || {
-        sed -i '/^int VVEncImpl::encode(/,/^  int iRet= VVENC_OK;$/s|^  if(|  if( false \&\& |' source/Lib/vvenc/vvencimpl.cpp
-        sed -i '/^    if( m_eState == INTERNAL_STATE_FLUSHING ) { m_cErrorString = "encoder already received flush indication/,/^    if ( false )$/s|^    if(|    if( false \&\& |' source/Lib/vvenc/vvencimpl.cpp
-    }
+    sed -i '/^int VVEncImpl::encode(/,/^  int iRet= VVENC_OK;$/s|^  if(|  if( false \&\& |' source/Lib/vvenc/vvencimpl.cpp
+    sed -i '/^    if( m_eState == INTERNAL_STATE_FLUSHING ) { m_cErrorString = "encoder already received flush indication/,/^    if ( false )$/s|^    if(|    if( false \&\& |' source/Lib/vvenc/vvencimpl.cpp
     sed -i '/memset( accessUnit->infoString, 0, sizeof( accessUnit->infoString ) );/d' source/Lib/vvenc/vvenc.cpp
     sed -i -e '/^  accessUnit->cts             = 0;$/d' -e '/^  accessUnit->dts             = 0;$/d' \
         -e '/^  accessUnit->ctsValid        = false;$/d' -e '/^  accessUnit->dtsValid        = false;$/d' \
@@ -920,6 +1065,15 @@ build_vvenc() {
     sed -i '/xPrintPictureInfo ( pic, au, digestStr, m_pcEncCfg->m_printFrameMSE, isEncodeLtRef );/d' source/Lib/EncoderLib/EncGOP.cpp
     sed -i '/xCalcDistortion( pic, \*slice->sps );/d' source/Lib/EncoderLib/EncPicture.cpp
     sed -i 's|^#define CHECK(c,x)          if(c){ THROW(x); }$|#define CHECK(c,x)|' source/Lib/CommonLib/TypeDef.h
+
+    # init x86 switches read march const; lto keeps 1 tier
+    sed -i '/^X86_VEXT read_x86_extension_flags( X86_VEXT request )$/{n;s|^{$|{\
+  return XAV_VVENC_VEXT; /* xav: -march tier */|}' source/Lib/CommonLib/x86/CommonDefX86.cpp
+    grep -q 'xav: -march tier' source/Lib/CommonLib/x86/CommonDefX86.cpp || {
+        loginf r "VVenC CommonDefX86.cpp anchor moved"
+        exit 1
+    }
+    use_isa_header source/Lib/CommonLib/x86/CommonDefX86.cpp
 
     cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -956,8 +1110,8 @@ build_x265() {
 
     cd "${BUILD_DIR}/x265_git/source"
 
-    # 1 memcpy per param clone; no cpu_detect, default fill, 350 field walk
-    grep -q 'memcpy(param, p, sizeof(x265_param))' encoder/api.cpp || sed -i '/^    if(param) PARAM_NS::x265_param_default(param);$/,/^    x265_copy_params(zoneParam, p);$/c\
+    # 1 memcpy per param clone; no cpu_detect, default fill, field walk
+    sed -i '/^    if(param) PARAM_NS::x265_param_default(param);$/,/^    x265_copy_params(zoneParam, p);$/c\
     if (!param || !latestParam || !zoneParam)\
         goto fail;\
     memcpy(param, p, sizeof(x265_param));\
@@ -970,26 +1124,24 @@ build_x265() {
 
     # asm tables become process wide
     sed -i '/^    x265_report_simd(param);$/d' common/primitives.cpp
-    grep -q xav_x265_setup common/primitives.cpp || cat >> common/primitives.cpp <<- 'X265SETUP'
+    cat >> common/primitives.cpp <<- 'X265SETUP'
 
 	extern "C" void xav_x265_setup(x265_param *param) { X265_NS::x265_setup_primitives(param); }
 	X265SETUP
 
-    # these land in xav's sink; never build a buffer
-    grep -q xav_x265_log common/common.cpp || {
-        sed -i 's|^void general_log(const x265_param\* param, const char\* caller, int level, const char\* fmt, ...)$|extern "C" void xav_x265_log(const char *msg, int len);\nvoid general_log(const x265_param* param, const char* caller, int level, const char* fmt, ...)|' common/common.cpp
-        sed -i 's|^    if (param \&\& level > param->logLevel)$|    if (level > X265_LOG_WARNING)|' common/common.cpp
-        sed -i 's|^    vsnprintf(buffer + p, bufferSize - p, fmt, arg);$|    p += vsnprintf(buffer + p, bufferSize - p, fmt, arg);\n    if (p >= bufferSize) p = bufferSize - 1;|' common/common.cpp
-        sed -i 's|^    fputs(buffer, stderr);$|    xav_x265_log(buffer, p);|' common/common.cpp
-        sed -i 's|^        fputs(buffer, stderr);$|        xav_x265_log(buffer, p);|' common/common.cpp
-    }
+    # these land in xav's sink; no buffer built
+    sed -i 's|^void general_log(const x265_param\* param, const char\* caller, int level, const char\* fmt, ...)$|extern "C" void xav_x265_log(const char *msg, int len);\nvoid general_log(const x265_param* param, const char* caller, int level, const char* fmt, ...)|' common/common.cpp
+    sed -i 's|^    if (param \&\& level > param->logLevel)$|    if (level > X265_LOG_WARNING)|' common/common.cpp
+    sed -i 's|^    vsnprintf(buffer + p, bufferSize - p, fmt, arg);$|    p += vsnprintf(buffer + p, bufferSize - p, fmt, arg);\n    if (p >= bufferSize) p = bufferSize - 1;|' common/common.cpp
+    sed -i 's|^    fputs(buffer, stderr);$|    xav_x265_log(buffer, p);|' common/common.cpp
+    sed -i 's|^        fputs(buffer, stderr);$|        xav_x265_log(buffer, p);|' common/common.cpp
 
-    # scalar per-pixel luma/chroma histogram per frame; remove
+    # scalar per-pix luma/chroma histog per frame; remove
     sed -i 's@^    if (param.csvLogLevel >= 2 || param.maxCLL || param.maxFALL)$@    if (0)@' common/picyuv.cpp
     sed -i 's@^    if (param.csvLogLevel >= 2)$@    if (0)@' common/picyuv.cpp
 
     # remove per frame free, re-malloc
-    grep -q 'xav swap' encoder/nal.cpp || sed -i '/^void NALList::takeContents(NALList& other)$/,/^}$/c\
+    sed -i '/^void NALList::takeContents(NALList& other)$/,/^}$/c\
 void NALList::takeContents(NALList\& other)\
 {\
     /* xav swap: both lists keep a buffer, neither hits the allocator */\
@@ -1011,9 +1163,9 @@ void NALList::takeContents(NALList\& other)\
 
     sed -i 's|^%if FORMAT_ELF$|%if 0 ; xav: non-PIC build has no GOT; the lea is a plain abs32|' common/x86/pixel-util8.asm
 
-    # frame encoder; runs on the caller; a worker is one thread; encode order is fixed
-    grep -q setupInPlace encoder/frameencoder.h || sed -i '/^class FrameEncoder : public WaveFront, public Thread$/,/^public:$/s|^public:$|public:\n\n    /* xav: nothing here is threaded; threadMain is only this encoder'"'"'s setup now */\n    void setupInPlace() { threadMain(); }\n|' encoder/frameencoder.h
-    grep -q 'xav: compress in place' encoder/frameencoder.cpp || sed -i 's|^    m_enable.trigger();$|    /* xav: compress in place. the bCTUInfo and AVC_INFO waits that guarded this\n     * in threadMain only ever complete from another thread, and there is none */\n    for (int layer = 0; layer < m_param->numLayers; layer++)\n        compressFrame(layer);|' encoder/frameencoder.cpp
+    # frame enc; runs on caller; worker is one thread; encode order fixed
+    sed -i '/^class FrameEncoder : public WaveFront, public Thread$/,/^public:$/s|^public:$|public:\n\n    /* xav: nothing here is threaded; threadMain is only this encoder'"'"'s setup now */\n    void setupInPlace() { threadMain(); }\n|' encoder/frameencoder.h
+    sed -i 's|^    m_enable.trigger();$|    /* xav: compress in place. the bCTUInfo and AVC_INFO waits that guarded this\n     * in threadMain only ever complete from another thread, and there is none */\n    for (int layer = 0; layer < m_param->numLayers; layer++)\n        compressFrame(layer);|' encoder/frameencoder.cpp
     sed -i '/^    m_done.trigger();     \/\* signal that thread is initialized \*\/$/,/^}$/c\
 }' encoder/frameencoder.cpp
     sed -i '/^        \/\* block here until worker thread completes \*\/$/d' encoder/frameencoder.cpp
@@ -1022,7 +1174,7 @@ void NALList::takeContents(NALList\& other)\
         m_frameEncoder[i]->setupInPlace();' encoder/encoder.cpp
     sed -i '/^            m_frameEncoder\[i\]->m_enable.trigger();$/d' encoder/encoder.cpp
 
-    # with no pool, the numaPools strlen+strcmp per encoder goes
+    # with no pool, numaPools strlen+strcmp per encoder goes
     sed -i 's|^    bool allowPools = !strlen(p->numaPools) \|\| strcmp(p->numaPools, "none");$|    bool allowPools = false; /* xav: this build has no worker pool to allocate */|' encoder/encoder.cpp
     sed -i 's|^    if (m_param->lookaheadThreads > 0)$|    if (0) /* xav: the lookahead runs on the caller, like everything else */|' encoder/encoder.cpp
 
@@ -1031,6 +1183,31 @@ void NALList::takeContents(NALList\& other)\
 
     sed -i 's@^    pps->numRefIdxDefault\[0\] = 1 + !!m_param->bEnableSCC;;$@    /* xav: the qp a frame of base complexity gets, which is the anchor the\n     * rate factor is built on in RateControl::init and getQScale */\n    double anchor = m_param->rc.rfConstant;\n    if (m_param->rc.cuTree \&\& !m_param->rc.hevcAq)\n        anchor += (1.0 - m_param->rc.qCompress) * (13.5 + 6.0 * X265_LOG2(BASE_FRAME_DURATION /\n                  CLIP_DURATION((double)m_param->fpsDenom / m_param->fpsNum)));\n    m_iPPSQpMinus26 = x265_clip3(-(26 + QP_BD_OFFSET), 25, (int)(anchor + 0.5) - 26);\n\n    pps->numRefIdxDefault[0] = X265_MIN(m_param->maxNumReferences, MAX_NUM_REF - 1);@' encoder/encoder.cpp
     sed -i 's@^    pps->numRefIdxDefault\[1\] = 1;$@    pps->numRefIdxDefault[1] = 1 + !!m_param->bBPyramid;@' encoder/encoder.cpp
+
+    # primitive setup & cpuid read march
+    # asm tiers nothing selects removed at link
+    sed -i '0,/^void setupAssemblyPrimitives(EncoderPrimitives &p, int cpuMask) \/\/ Main10$/{//{n;s|^{$|{\
+    cpuMask = XAV_X265_CPU; /* xav: -march tier */|}}' common/x86/asm-primitives.cpp
+    sed -i '/^void setupIntrinsicPrimitives(EncoderPrimitives &p, int cpuMask)$/{n;s|^{$|{\
+    cpuMask = XAV_X265_CPU; /* xav: -march tier */|}' common/vec/vec-primitives.cpp
+    sed -i '0,/^uint32_t cpu_detect(bool benableavx512 )$/{//{n;s|^{$|{\
+    return XAV_X265_CPU; /* xav: -march tier */|}}' common/cpu.cpp
+    grep -q 'xav: -march tier' common/x86/asm-primitives.cpp &&
+        grep -q 'xav: -march tier' common/vec/vec-primitives.cpp && grep -q 'xav: -march tier' common/cpu.cpp || {
+        loginf r "x265 primitive/cpu anchors moved"
+        exit 1
+    }
+    use_isa_header common/x86/asm-primitives.cpp common/vec/vec-primitives.cpp common/cpu.cpp
+    # setupAssemblyPrimitives is 3.3k stores in 1 table & cpuMask const
+    # most overwritten by higher tiers; lto DSE gives up after 150
+    # 1 setup TU compiled out lto DSE unbounded (runs once)
+    cat >> common/CMakeLists.txt <<- 'X265DSE'
+
+	# xav: dse
+	set_source_files_properties(x86/asm-primitives.cpp PROPERTIES COMPILE_OPTIONS
+	    "-fno-lto;-fno-whole-program-vtables;-mllvm;-dse-memoryssa-scanlimit=100000;-mllvm;-dse-memoryssa-walklimit=100000;-mllvm;-dse-memoryssa-defs-per-block-limit=100000;-mllvm;-dse-memoryssa-path-check-limit=100000")
+	X265DSE
+    split_x86inc common/x86/x86inc.asm common/x86
 
     cmake -S . -B build-xav -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -1082,8 +1259,8 @@ build_x264() {
     # match lookahead with xav cap
     sed -i 's|^#define X264_LOOKAHEAD_MAX 250$|#define X264_LOOKAHEAD_MAX 300|' common/base.h
 
-    # these land in xav's sink; stderr holds the progress frame
-    grep -q xav_x264_log common/base.c || sed -i '/^    fprintf( stderr, "x264 \[%s\]: ", psz_prefix );$/,/^    x264_vfprintf( stderr, psz_fmt, arg );$/c\
+    # these land in xav's sink; stderr holds progs frame
+    sed -i '/^    fprintf( stderr, "x264 \[%s\]: ", psz_prefix );$/,/^    x264_vfprintf( stderr, psz_fmt, arg );$/c\
     extern void xav_x264_log( const char *msg, int len );\
     char buf[4096];\
     int n = snprintf( buf, sizeof(buf), "x264 [%s]: ", psz_prefix );\
@@ -1096,66 +1273,24 @@ build_x264() {
     # c++ libs get split units from -fwhole-program-vtables
     export CFLAGS="${x264_cflags//-fvisibility-inlines-hidden/} -fsplit-lto-unit"
 
-    # xav = -march=native & never redistributed ; make it constant
-    sed -i '/^        uint32_t cpuflags = x264_cpu_detect();$/c\
-        uint32_t cpuflags = X264_CPU_SSE2_IS_FAST\
-        #ifdef __MMX__\
-                          | X264_CPU_MMX\
-        #endif\
-        #ifdef __SSE__\
-                          | X264_CPU_MMX2 | X264_CPU_SSE\
-        #endif\
-        #ifdef __SSE2__\
-                          | X264_CPU_SSE2\
-        #endif\
-        #ifdef __LZCNT__\
-                          | X264_CPU_LZCNT\
-        #endif\
-        #ifdef __SSE3__\
-                          | X264_CPU_SSE3\
-        #endif\
-        #ifdef __SSSE3__\
-                          | X264_CPU_SSSE3\
-        #endif\
-        #ifdef __SSE4_1__\
-                          | X264_CPU_SSE4\
-        #endif\
-        #ifdef __SSE4_2__\
-                          | X264_CPU_SSE42\
-        #endif\
-        #ifdef __AVX__\
-                          | X264_CPU_AVX\
-        #endif\
-        #ifdef __XOP__\
-                          | X264_CPU_XOP\
-        #endif\
-        #ifdef __FMA4__\
-                          | X264_CPU_FMA4\
-        #endif\
-        #ifdef __FMA__\
-                          | X264_CPU_FMA3\
-        #endif\
-        #ifdef __BMI__\
-                          | X264_CPU_BMI1\
-        #endif\
-        #ifdef __BMI2__\
-                          | X264_CPU_BMI2\
-        #endif\
-        #ifdef __AVX2__\
-                          | X264_CPU_AVX2\
-        #endif\
-        #if defined(__AVX512F__) \&\& defined(__AVX512CD__) \&\& defined(__AVX512BW__) \&\& defined(__AVX512DQ__) \&\& defined(__AVX512VL__)\
-                          | X264_CPU_AVX512\
-        #endif\
-                          ;' encoder/encoder.c
+    # cpu flags march const (detect, validate & all *_init)
+    # asm tiers nothing selects removed
+    sed -i 's|^        uint32_t cpuflags = x264_cpu_detect();$|        uint32_t cpuflags = XAV_X264_CPU; /* xav: -march tier */|' encoder/encoder.c
+    sed -i '0,/^uint32_t x264_cpu_detect( void )$/{//{n;s|^{$|{\
+    return XAV_X264_CPU; /* xav: -march tier */|}}' common/cpu.c
+    grep -q 'xav: -march tier' encoder/encoder.c && grep -q 'xav: -march tier' common/cpu.c || {
+        loginf r "x264 cpu anchors moved"
+        exit 1
+    }
+    use_isa_header encoder/encoder.c common/cpu.c
+    split_x86inc common/x86/x86inc.asm common/x86
 
-    # we want the highest simd build target has
-    grep -q 'xav: keep avx512' encoder/encoder.c || sed -i '/^#if (ARCH_X86 || ARCH_X86_64) \&\& HIGH_BIT_DEPTH$/,/^#endif$/c\
+    # we only want highest simd target has
+    sed -i '/^#if (ARCH_X86 || ARCH_X86_64) \&\& HIGH_BIT_DEPTH$/,/^#endif$/c\
     /* xav: keep avx512; upstream drops it here for hbd */' encoder/encoder.c
 
-    # process wide cpu-dispatch; build the tables once
-    grep -q xav_x264_setup encoder/encoder.c || {
-        sed -i '/^\/\/#define DEBUG_MB_TYPE$/i\
+    # process wide cpu-dispatch; build tables once
+    sed -i '/^\/\/#define DEBUG_MB_TYPE$/i\
 typedef struct\
 {\
     x264_predict_t            predict_16x16[4+3];\
@@ -1196,7 +1331,7 @@ typedef char xav_x264_run_check[\
 \
 void xav_x264_setup( x264_param_t *param )\
 {\
-    uint32_t cpu = param->cpu;\
+    uint32_t cpu = XAV_X264_CPU;\
     x264_predict_16x16_init( cpu, xav_fns.predict_16x16 );\
     x264_predict_8x8c_init( cpu, xav_fns.predict_8x8c );\
     x264_predict_8x16c_init( cpu, xav_fns.predict_8x16c );\
@@ -1219,7 +1354,7 @@ void xav_x264_setup( x264_param_t *param )\
 }\
 ' encoder/encoder.c
 
-        sed -i '/^    x264_predict_16x16_init( h->param.cpu, h->predict_16x16 );$/,/^    x264_bitstream_init( h->param.cpu, \&h->bsf );$/c\
+    sed -i '/^    x264_predict_16x16_init( h->param.cpu, h->predict_16x16 );$/,/^    x264_bitstream_init( h->param.cpu, \&h->bsf );$/c\
     /* xav: xav_x264_fns mirrors this field order, so each unbroken run is one\
      * memcpy; predict_chroma, zigzagf and quantf are the breaks */\
     memcpy( h->predict_16x16, xav_fns.predict_16x16,\
@@ -1231,9 +1366,8 @@ void xav_x264_setup( x264_param_t *param )\
     memcpy( \&h->loopf, \&xav_fns.loopf, sizeof(h->loopf) + sizeof(h->bsf) );\
     h->zigzagf = xav_fns.zigzagf_progressive;\
     h->quantf = xav_fns.quantf[h->param.i_cqm_preset != X264_CQM_FLAT];' encoder/encoder.c
-    }
 
-    # full lto 64B stack flag conflicts with ffmpeg 16B; keep the abi's 16
+    # full lto 64B stack flag conflicts with ffmpeg 16B; keep abi's 16
     sed -i "s/cc_check '' -mpreferred-stack-boundary=6 ;/false ;/; s/cc_check '' -mstack-alignment=64 ;/false ;/" configure
 
     ./configure \
@@ -1278,10 +1412,8 @@ build_vvdec() {
     sed -i 's/set( CMAKE_POSITION_INDEPENDENT_CODE TRUE )/set( CMAKE_POSITION_INDEPENDENT_CODE FALSE )/' CMakeLists.txt
     sed -i 's/set( CMAKE_CXX_STANDARD 14 )/set( CMAKE_CXX_STANDARD 20 )/' CMakeLists.txt
 
-    grep -q 'false && !m_bInitialized' source/Lib/vvdec/vvdecimpl.cpp || {
-        sed -i '/^int VVDecImpl::decode(/,/not supported feature detected/s|^  if(|  if( false \&\& |' source/Lib/vvdec/vvdecimpl.cpp
-        sed -i '/^  if( !rcAccessUnit.payload )$/,/^  int iRet = VVDEC_OK;$/s|^  if(|  if( false \&\& |' source/Lib/vvdec/vvdecimpl.cpp
-    }
+    sed -i '/^int VVDecImpl::decode(/,/not supported feature detected/s|^  if(|  if( false \&\& |' source/Lib/vvdec/vvdecimpl.cpp
+    sed -i '/^  if( !rcAccessUnit.payload )$/,/^  int iRet = VVDEC_OK;$/s|^  if(|  if( false \&\& |' source/Lib/vvdec/vvdecimpl.cpp
     sed -i '/^      bool bStartCodeFound = false;$/,/^      pushNalEndPos( rcAccessUnit.payloadUsedSize );$/c\
       const size_t iStartCodeSizeVec[1] = { rcAccessUnit.payload[2] == 1 ? (size_t)3 : (size_t)4 };\
       const size_t iStartCodePosVec[1] = { iStartCodeSizeVec[0] };\
@@ -1343,6 +1475,131 @@ setup_toolchain() {
     export CFLAGS="${COMMON_FLAGS}"
     export CXXFLAGS="${COMMON_FLAGS} -stdlib=libstdc++"
     export LDFLAGS="-fuse-ld=lld -Wl,-O3 -Wl,--lto-O3 -Wl,--as-needed -Wl,--gc-sections -Wl,--icf=all -Wl,--strip-all -Wl,-z,norelro -Wl,--build-id=none -Wl,--relax -Wl,-z,noseparate-code -Wl,-znow -Wl,--discard-all"
+
+    write_isa_header
+}
+
+# march decides asm tiers not host; dump once
+target_has() {
+    [[ -n "${TARGET_MACROS:-}" ]] || TARGET_MACROS="$("${CC}" ${COMMON_FLAGS} -dM -E -x c /dev/null)"
+    [[ $'\n'"${TARGET_MACROS}"$'\n' == *$'\n'"#define __${1}__ 1"$'\n'* ]]
+}
+target_all() {
+    local f
+    for f in "${@}"; do target_has "${f}" || return 1; done
+}
+target_avx512() { target_all AVX512F AVX512CD AVX512BW AVX512DQ AVX512VL; }
+target_avx512icl() {
+    target_avx512 && target_all AVX512VBMI AVX512VBMI2 AVX512VNNI AVX512BITALG AVX512VPOPCNTDQ GFNI VAES VPCLMULQDQ \
+        AVX512IFMA
+}
+
+# const cpu dispatch; march allows/drops below/above; no runtime cpuid
+write_isa_header() {
+    local f v
+    {
+        echo "#ifndef XAV_ISA_H"
+        echo "#define XAV_ISA_H"
+        for f in AES PCLMUL XOP FMA4 bdver4 AVXVNNI GFNI VAES VPCLMULQDQ \
+            AVX512F AVX512CD AVX512BW AVX512DQ AVX512VL AVX512IFMA AVX512VBMI AVX512VBMI2 \
+            AVX512VNNI AVX512BITALG AVX512VPOPCNTDQ AVX512FP16 AMX_TILE AMX_INT8; do
+            target_has "${f}" && v=1 || v=0
+            echo "#define XAV_${f^^} ${v}"
+        done
+        cat << 'ISA'
+
+#define XAV_AVX512 (XAV_AVX512F && XAV_AVX512CD && XAV_AVX512BW && XAV_AVX512DQ && XAV_AVX512VL)
+/* svt-av1 calls this tier "dl"; ffmpeg & dav1d "icl" also want ifma */
+#define XAV_AVX512DL (XAV_AVX512 && XAV_AVX512VBMI && XAV_AVX512VBMI2 && XAV_AVX512VNNI && \
+    XAV_AVX512BITALG && XAV_AVX512VPOPCNTDQ && XAV_GFNI && XAV_VAES && XAV_VPCLMULQDQ)
+#define XAV_AVX512ICL (XAV_AVX512DL && XAV_AVX512IFMA)
+
+/* slow gathers are a uarch trait, not an isa; ffmpeg keeps that bit at runtime */
+#define XAV_FF_CPU (AV_CPU_FLAG_MMX | AV_CPU_FLAG_MMXEXT | AV_CPU_FLAG_SSE | AV_CPU_FLAG_SSE2 | \
+    AV_CPU_FLAG_SSE3 | AV_CPU_FLAG_SSSE3 | AV_CPU_FLAG_SSE4 | AV_CPU_FLAG_SSE42 | AV_CPU_FLAG_CMOV | \
+    AV_CPU_FLAG_AVX | AV_CPU_FLAG_AVX2 | AV_CPU_FLAG_FMA3 | AV_CPU_FLAG_BMI1 | AV_CPU_FLAG_BMI2 | \
+    (XAV_AES ? AV_CPU_FLAG_AESNI : 0) | (XAV_PCLMUL ? AV_CPU_FLAG_CLMUL : 0) | \
+    (XAV_XOP ? AV_CPU_FLAG_XOP : 0) | (XAV_FMA4 ? AV_CPU_FLAG_FMA4 : 0) | \
+    (XAV_BDVER4 ? AV_CPU_FLAG_AVXSLOW : 0) | (XAV_AVXVNNI ? AV_CPU_FLAG_AVXVNNI : 0) | \
+    (XAV_AVX512 ? AV_CPU_FLAG_AVX512 : 0) | (XAV_AVX512ICL ? AV_CPU_FLAG_AVX512ICL : 0))
+
+/* what x264/x265 cpu_detect returns on any avx2 cpu; their slow & cacheline
+ * flags only ever fire on pre-avx2 parts */
+#define XAV_X26X_CPU(P) (P##MMX | P##MMX2 | P##SSE | P##SSE2 | P##SSE2_IS_FAST | P##SSE3 | \
+    P##SSSE3 | P##SSE4 | P##SSE42 | P##AVX | P##FMA3 | P##BMI1 | P##BMI2 | P##AVX2 | P##LZCNT | \
+    (XAV_XOP ? P##XOP : 0) | (XAV_FMA4 ? P##FMA4 : 0) | (XAV_AVX512 ? P##AVX512 : 0))
+#define XAV_X264_CPU XAV_X26X_CPU(X264_CPU_)
+#define XAV_X265_CPU XAV_X26X_CPU(X265_CPU_)
+
+#define XAV_SVT_CPU (EB_CPU_FLAGS_MMX | EB_CPU_FLAGS_SSE | EB_CPU_FLAGS_SSE2 | EB_CPU_FLAGS_SSE3 | \
+    EB_CPU_FLAGS_SSSE3 | EB_CPU_FLAGS_SSE4_1 | EB_CPU_FLAGS_SSE4_2 | EB_CPU_FLAGS_AVX | EB_CPU_FLAGS_AVX2 | \
+    (XAV_AVX512 ? EB_CPU_FLAGS_AVX512F | EB_CPU_FLAGS_AVX512CD | EB_CPU_FLAGS_AVX512DQ | \
+                  EB_CPU_FLAGS_AVX512BW | EB_CPU_FLAGS_AVX512VL : 0) | \
+    (XAV_AVX512DL ? EB_CPU_FLAGS_AVX512ICL : 0))
+
+/* vvenc has no avx-512 kernels; its AVX512 level runs the AVX2 ones */
+#define XAV_VVENC_VEXT AVX2
+
+/* xnnpack (tflite in avm) */
+#define XAV_XNN_SSSE3 1
+#define XAV_XNN_SSE4_1 1
+#define XAV_XNN_AVX 1
+#define XAV_XNN_F16C 1
+#define XAV_XNN_FMA3 1
+#define XAV_XNN_AVX2 1
+#define XAV_XNN_AVXVNNI XAV_AVXVNNI
+#define XAV_XNN_AVX512F XAV_AVX512F
+#define XAV_XNN_AVX512SKX (XAV_AVX512F && XAV_AVX512BW && XAV_AVX512DQ && XAV_AVX512VL)
+#define XAV_XNN_AVX512VBMI (XAV_XNN_AVX512SKX && XAV_AVX512VBMI)
+#define XAV_XNN_AVX512VNNI (XAV_XNN_AVX512SKX && XAV_AVX512VNNI)
+#define XAV_XNN_AVX512VNNIGFNI (XAV_XNN_AVX512VNNI && XAV_GFNI)
+#define XAV_XNN_AVX512FP16 (XAV_XNN_AVX512VNNIGFNI && XAV_AVX512FP16)
+/* amx (xeon sapphire rapids+) also needs the kernel's arch_prctl tile grant, which
+ * xnnpack requests at init: keep that runtime result as the gate when -march has it */
+#define XAV_XNN_AVX512AMX (XAV_XNN_AVX512FP16 && XAV_AMX_TILE && XAV_AMX_INT8 && \
+    hardware_config->use_x86_avx512amx)
+ISA
+        echo "#endif"
+    } > "${BUILD_DIR}/xav_isa.h"
+}
+
+#  xav_isa.h into given sources (abspath)
+use_isa_header() { sed -i "1i #include \"${BUILD_DIR}/xav_isa.h\"" "${@}"; }
+
+# gets its own section & gc-section & drop tiers no C dispatcher refs
+# files addressing tables via "lea reg, [$$]" base share that base across funcs stay unsplit
+# split_x86inc <x86inc.asm> <asm dir>...
+split_x86inc() {
+    local inc="${1}" f
+    shift
+    sed -i '/^%macro cglobal_internal 2-3+$/i\
+%macro xav_isa_section 0\
+    %ifndef xav_isa_nosplit\
+        %ifdef cpuname\
+            xav_isa_section_named cpuname\
+        %else\
+            SECTION .text\
+        %endif\
+        %define last_branch_adr $$\
+    %endif\
+%endmacro\
+%macro xav_isa_section_named 1\
+    %ifndef xav_isa_seen_%1\
+        %define xav_isa_seen_%1\
+        SECTION .text.xav_%1 progbits alloc exec nowrite align=64\
+    %else\
+        SECTION .text.xav_%1\
+    %endif\
+%endmacro\
+' "${inc}"
+    sed -i '/^%macro cglobal_internal 2-3+$/,/^%endmacro$/s/^    align function_align$/    xav_isa_section\n&/' "${inc}"
+    grep -q '^    xav_isa_section$' "${inc}" || {
+        loginf r "x86inc anchor moved: ${inc}"
+        exit 1
+    }
+    while IFS= read -r f; do
+        sed -i '1i %define xav_isa_nosplit' "${f}"
+    done < <(grep -rlE '\$\$' --include='*.asm' --exclude=x86inc.asm "${@}")
 }
 
 ENCODER_NAMES=("AVM" "VVenC" "x265" "x264")
@@ -1542,6 +1799,10 @@ main() {
 
     loginf b "Configuring cargo"
     cp -f "${config_file}" ".cargo/config.toml"
+    # rust and build.rs asm pick must target native cpu
+    local march="${COMMON_FLAGS#*-march=}"
+    march="${march%%[[:space:]]*}"
+    sed -i "s/target-cpu=[A-Za-z0-9_.-]*/target-cpu=${march}/g" ".cargo/config.toml"
 
     loginf b "Building XAV"
 
