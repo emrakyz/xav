@@ -1570,7 +1570,7 @@ use_isa_header() { sed -i "1i #include \"${BUILD_DIR}/xav_isa.h\"" "${@}"; }
 # files addressing tables via "lea reg, [$$]" base share that base across funcs stay unsplit
 # split_x86inc <x86inc.asm> <asm dir>...
 split_x86inc() {
-    local inc="${1}" f
+    local inc="${1}"
     shift
     sed -i '/^%macro cglobal_internal 2-3+$/i\
 %macro xav_isa_section 0\
@@ -1597,9 +1597,7 @@ split_x86inc() {
         loginf r "x86inc anchor moved: ${inc}"
         exit 1
     }
-    while IFS= read -r f; do
-        sed -i '1i %define xav_isa_nosplit' "${f}"
-    done < <(grep -rlE '\$\$' --include='*.asm' --exclude=x86inc.asm "${@}")
+    find "${@}" -name '*.asm' ! -name x86inc.asm -exec sed -i -z '/\$\$/s/^/%define xav_isa_nosplit\n/' {} +
 }
 
 ENCODER_NAMES=("AVM" "VVenC" "x265" "x264")
