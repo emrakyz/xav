@@ -899,6 +899,13 @@ fn max_chnk_bytes(chnks: &[Chunk], pipe: &Pipeline) -> usize {
 #[cold]
 #[inline(never)]
 #[cfg(feature = "vship")]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::significant_drop_tightening,
+        reason = "line and file borrow from the guard to the end"
+    )
+)]
 fn complete_chnk(
     chnk_idx: u16,
     chnk_frames: usize,

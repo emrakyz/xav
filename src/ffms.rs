@@ -414,6 +414,7 @@ fn ff_err(context: &str) -> Xerr {
         } else {
             let out = s.clone();
             s.clear();
+            drop(s);
             Some(out)
         }
     };

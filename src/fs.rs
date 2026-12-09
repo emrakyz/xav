@@ -429,14 +429,14 @@ pub fn read_dir<P: AsRef<Path>>(path: P) -> Result<ReadDir> {
     })
 }
 
-#[cfg(all(not(target_os = "linux"), feature = "vship"))]
-use std::fs::read as std_read;
 #[cfg(not(target_os = "linux"))]
 use std::fs::{
-    create_dir_all as std_create_dir_all, metadata as std_metadata, read_dir as std_read_dir,
-    read_to_string as std_read_to_string, remove_dir_all as std_remove_dir_all,
-    remove_file as std_remove_file, write as std_write,
+    File as StdFile, ReadDir as StdReadDir, create_dir_all as std_create_dir_all,
+    metadata as std_metadata, read_dir as std_read_dir, read_to_string as std_read_to_string,
+    remove_dir_all as std_remove_dir_all, remove_file as std_remove_file, write as std_write,
 };
+#[cfg(all(not(target_os = "linux"), feature = "vship"))]
+use std::fs::{OpenOptions as StdOpenOptions, read as std_read};
 #[cfg(not(target_os = "linux"))]
 use std::path::Path;
 
@@ -444,11 +444,11 @@ use std::path::Path;
 use crate::io::Result;
 
 #[cfg(not(target_os = "linux"))]
-pub type File = std::fs::File;
+pub type File = StdFile;
 #[cfg(all(not(target_os = "linux"), feature = "vship"))]
-pub type OpenOptions = std::fs::OpenOptions;
+pub type OpenOptions = StdOpenOptions;
 #[cfg(not(target_os = "linux"))]
-pub type ReadDir = std::fs::ReadDir;
+pub type ReadDir = StdReadDir;
 
 #[cfg(all(not(target_os = "linux"), feature = "vship"))]
 pub fn read<P: AsRef<Path>>(path: P) -> Result<Vec<u8>> {

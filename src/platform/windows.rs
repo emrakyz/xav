@@ -1,15 +1,13 @@
 use core::{
     arch::x86_64::_mm_sfence,
     ffi::c_void,
-    iter::once,
+    iter::{once, repeat_with},
     ptr::{null, null_mut},
     slice::{from_raw_parts, from_raw_parts_mut},
 };
 use std::os::windows::ffi::OsStrExt as _;
 
-use crate::path::Path;
-
-use crate::{error::Xerr, mkv_mux::Mux, progs::ProgsBar};
+use crate::{error::Xerr, mkv_mux::Mux, path::Path, progs::ProgsBar};
 
 type Handle = *mut c_void;
 type Hioring = *mut c_void;
@@ -289,16 +287,16 @@ impl IoRingWriter {
         if hr != 0 {
             return Err(format!("CreateIoRing failed (hr {hr:#x})").into());
         }
-        let bufs = (0..n_bufs)
-            .map(|_| Buf::new(cap))
+        let bufs = repeat_with(|| Buf::new(cap))
+            .take(n_bufs)
             .collect::<Result<Vec<_>, _>>()?;
-        let slots = (0..n_bufs)
-            .map(|_| Slot {
-                off: 0,
-                len: 0,
-                acked: 0,
-            })
-            .collect();
+        let slots = repeat_with(|| Slot {
+            off: 0,
+            len: 0,
+            acked: 0,
+        })
+        .take(n_bufs)
+        .collect();
         Ok(Self {
             ring,
             file,
@@ -371,7 +369,7 @@ impl IoRingWriter {
     }
 
     fn buf_mut(&mut self, idx: usize) -> &mut [u8] {
-        let b = &self.bufs[idx];
+        let b = &mut self.bufs[idx];
         unsafe { from_raw_parts_mut(b.ptr, b.cap) }
     }
 

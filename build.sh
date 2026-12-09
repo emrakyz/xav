@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 
-((BASH_VERSINFO[0] >= 5)) || {
-    echo "You need Bash 5+."
+((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501)) || {
+    echo "You need Bash 5.1+."
     exit 1
 }
 
 set -Eeuo pipefail
 
 has_nvidia() { grep -qx 0x10de /sys/bus/pci/devices/*/vendor 2> /dev/null; }
+# cards before turing; id below 1E00
+old_nvidia() { grep -qE '^pci:v000010DEd0000(0[0-9A-F]|1[0-9A-D])[0-9A-F]{2}sv.*bc03' /sys/bus/pci/devices/*/modalias 2> /dev/null; }
 
 install_deps() {
     ((UID != 0)) && { for i in sudo doas; do command -v "${i}" > /dev/null 2>&1 && priv="${i}"; done; }
@@ -18,16 +20,14 @@ install_deps() {
     case "${pm}" in
         "pacman")
             pkgs=(base-devel rustup nasm clang compiler-rt cmake llvm lld ninja meson ffmpeg curl gcc)
-            ((${mode_choice:-0} == 1)) && pkgs+=(cuda)
             needed=$(pacman -T "${pkgs[@]}") || ${priv:-} pacman -S --needed --noconfirm ${needed}
             ;;
         "dnf")
             pkgs=(
                 glibc-static libstdc++-static nasm rustup clang clang-libs
                 llvm lld compiler-rt llvm-libunwind-static autoconf automake
-                libtool cmake ninja-build pkgconf meson ffmpeg curl gcc
+                libtool cmake ninja-build pkgconf meson ffmpeg curl gcc procps-ng
             )
-            ((${mode_choice:-0} == 1)) && pkgs+=(cuda-toolkit)
             ${priv:-} dnf install -y "${pkgs[@]}"
             ;;
         "emerge")
@@ -51,7 +51,7 @@ install_deps() {
 BUILD_DIR="${HOME}/.local/src"
 mkdir -p "${BUILD_DIR}"
 XAV_DIR="$(pwd)"
-export PATH="/opt/cuda/bin:/usr/local/cuda/bin:${PATH}"
+export PATH="${BUILD_DIR}/cuda/bin:${PATH}"
 
 R='\e[1;91m' B='\e[1;94m' P='\e[1;95m' Y='\e[1;93m'
 N='\033[0m' C='\e[1;96m' G='\e[1;92m' W='\e[1;97m'
@@ -63,14 +63,13 @@ loginf() {
         g) COL="${G}" MSG="DONE!" ;;
         r) COL="${R}" MSG="ERROR!" ;;
         b) COL="${B}" MSG="STARTING." ;;
-        c) COL="${B}" MSG="RUNNING." ;;
     esac
 
     RAWMSG="${2}"
     DATE="$(date "+%Y-%m-%d ${C}/${P} %H:%M:%S")"
     LOG="${C}[${P}${DATE}${C}] ${Y}>>>${COL}${MSG}${Y}<<< - ${COL}${RAWMSG}${N}"
 
-    [[ "${1}" == "c" ]] && echo -e "\n\n${LOG}" || echo -e "${LOG}"
+    echo -e "${LOG}"
 }
 
 handle_err() {
@@ -100,68 +99,37 @@ handle_int() {
     exit 130
 }
 
+# drain jobs, inc. descendants; freeze b4 enumerate
+# prevent late forks; no logs stay
+handle_exit() {
+    trap '' INT TERM HUP
+
+    local pids i
+    mapfile -t pids < <(jobs -p)
+    for ((i = 0; i < ${#pids[@]}; i++)); do
+        kill -STOP "${pids[i]}" 2> /dev/null || continue
+        mapfile -t -O "${#pids[@]}" pids < <(pgrep -P "${pids[i]}")
+    done
+    kill -KILL "${pids[@]}" 2> /dev/null || true
+
+    rm -f /tmp/{clone,build}_*_"$$".log
+}
+
 trap 'handle_err' ERR
 trap 'handle_int' INT
-trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
-
-show_opts() {
-    opts=("${@}")
-
-    for i in "${!opts[@]}"; do
-        printf "${Y}%2d) ${P}%-70b${N}\n" "$((i + 1))" "${opts[i]}"
-    done
-
-    echo
-}
-
-find_lib() {
-    local name="${1}"
-    local search_dirs=("${@:2}")
-
-    for dir in "${search_dirs[@]}"; do
-        [[ -f "${dir}/${name}" ]] && {
-            echo "${dir}/${name}"
-            return 0
-        }
-    done
-    return 1
-}
+trap 'handle_exit' EXIT
 
 find_bin() {
     command -v "${1}" 2> /dev/null
 }
 
 detect_deps() {
-    SYS_LIB_DIRS=("/usr/lib64" "/usr/lib" "/usr/local/lib64" "/usr/local/lib" "/lib64" "/lib")
-    GCC_LIB_DIRS=()
-    while IFS= read -r d; do
-        GCC_LIB_DIRS+=("${d}")
-    done < <(find /usr/lib/gcc /usr/lib64/gcc -maxdepth 2 -type d 2> /dev/null || true)
-
-    CLANG_RT_DIR="$(clang --print-runtime-dir 2> /dev/null || true)"
-    CLANG_RESOURCE_DIR="$(clang -print-resource-dir 2> /dev/null || true)"
-    CLANG_LIB_DIRS=()
-    [[ -n "${CLANG_RT_DIR}" && -d "${CLANG_RT_DIR}" ]] && CLANG_LIB_DIRS+=("${CLANG_RT_DIR}")
-    [[ -n "${CLANG_RESOURCE_DIR}" ]] && CLANG_LIB_DIRS+=(
-        "${CLANG_RESOURCE_DIR}/lib/linux"
-        "${CLANG_RESOURCE_DIR}/lib"
-    )
-    while IFS= read -r d; do
-        CLANG_LIB_DIRS+=("${d}")
-    done < <(find /usr/lib/clang /usr/lib64/clang /usr/lib/llvm /usr/lib64/llvm -type d \( -name "linux" -o -name "lib" \) 2> /dev/null || true)
-
-    ALL_STATIC_DIRS=("${SYS_LIB_DIRS[@]}" "${GCC_LIB_DIRS[@]}" "${CLANG_LIB_DIRS[@]}")
-
     RUSTC_VERSION="$(rustc --version 2> /dev/null || true)"
 
-    COMPILERRT_PATH=""
-    for rt_name in libclang_rt.builtins.a libclang_rt.builtins-x86_64.a libclang_rt.builtins-aarch64.a; do
-        COMPILERRT_PATH="$(find_lib "${rt_name}" "${CLANG_LIB_DIRS[@]}" "${ALL_STATIC_DIRS[@]}" || true)"
-        [[ -n "${COMPILERRT_PATH}" ]] && break
-    done
-
+    # compiler-rt builtins clang links
     HAS_HARD_REQS=true
-    [[ "${RUSTC_VERSION}" == *nightly* && -n "${COMPILERRT_PATH}" &&
+    [[ "${RUSTC_VERSION}" == *nightly* &&
+        -f "$(clang --rtlib=compiler-rt --print-libgcc-file-name 2> /dev/null)" &&
         -n "$(find_bin nasm)" && -n "$(find_bin ld.lld)" &&
         -n "$(find_bin clang)" && -n "$(find_bin llvm-ar)" ]] || HAS_HARD_REQS=false
 
@@ -253,12 +221,13 @@ select_encoders() {
 
 cleanup_existing() {
     local -A artifacts=(
-        [dav1d]="lib/pkgconfig/dav1d.pc"
+        [dav1d]="install/lib/pkgconfig/dav1d.pc"
         [FFmpeg]="install/lib/libavcodec.a"
         [opus]="install/lib/libopus.a"
         ["SVT-AV1"]="Bin/Release/libSvtAv1Enc.a"
         [vulkan]="install/lib/pkgconfig/vulkan.pc"
         ["nv-codec-headers"]="install/lib/pkgconfig/ffnvcodec.pc"
+        [cuda]="bin/nvcc"
         [Vship]="libvship.a"
         [avm]="build/libavm_full.a"
         [vvenc]="lib/release-static/libvvenc.a"
@@ -267,11 +236,19 @@ cleanup_existing() {
         [x264]="libx264.a"
     )
 
+    # tree of another svt fork or hw back; not requested
+    local vship_hw
+    [[ "$(git -C "${BUILD_DIR}/SVT-AV1" config remote.origin.url 2> /dev/null)" == "${svt_fork_url}" ]] || artifacts["SVT-AV1"]=""
+    grep -qx "#define CONFIG_${HW^^} 1" "${BUILD_DIR}/FFmpeg/config.h" 2> /dev/null || artifacts[FFmpeg]=""
+    [[ -f "${BUILD_DIR}/Vship/include/libvshipSpvShaders.hpp" ]] && vship_hw=vulkan || vship_hw=cuda
+    [[ "${vship_hw}" == "${HW}" ]] || artifacts[Vship]=""
+
     local successful=() incomplete=()
     local dir dirs=(dav1d FFmpeg opus SVT-AV1)
 
     [[ "${HW}" == cuda ]] && dirs+=(nv-codec-headers) || dirs+=(vulkan)
     ((mode_choice == 1)) && dirs+=(Vship)
+    ((mode_choice == 1)) && [[ "${HW}" == cuda ]] && dirs+=(cuda)
     ((ENC_ON[avm])) && dirs+=(avm)
     ((ENC_ON[vvenc])) && dirs+=(vvenc)
     ((ENC_ON[vvenc] && mode_choice == 1)) && dirs+=(vvdec)
@@ -319,18 +296,40 @@ clone_async() {
         git clone ${extra} "${url}" "${target}" > "${logfile}" 2>&1
         rm -f "${logfile}"
     ) &
-    pids+=("${!}")
+}
+
+fetch_cuda() {
+    local url="https://developer.download.nvidia.com/compute/cuda/redist" json parts redist i file
+
+    # cuda 13 dropped b4 turing; has nvvm and crt in nvcc
+    old_nvidia && json="redistrib_12.9.2.json" parts=(cuda_nvcc cuda_cudart cuda_cccl) || {
+        json="$(curl -fsSL "${url}/" | grep -o 'redistrib_[0-9.]*\.json' | sort -uV | tail -n 1)"
+        parts=(cuda_nvcc libnvvm cuda_crt cuda_cudart cccl)
+    }
+    redist="$(curl -fsSL "${url}/${json}")"
+    # moved into place whole (for incomplete DLs)
+    rm -rf "${BUILD_DIR}/cuda.part"
+    mkdir "${BUILD_DIR}/cuda.part"
+    for i in "${parts[@]}"; do
+        file="$(grep -o "\"${i}/linux-x86_64/[^\"]*" <<< "${redist}" | tr -d '"')"
+        curl -fsSL "${url}/${file}" | tar -xJ -C "${BUILD_DIR}/cuda.part" --strip-components=1 --no-same-owner
+    done
+    # cuda 12 and glibc 2.41+ clash; fix
+    old_nvidia && sed -i -E -e 's/( (rsqrt|sinpi|cospi)f?\((double|float) x\));$/\1 noexcept (true);/' \
+        -e 's/^(__func__\((double|float) (rsqrt|sinpi|cospi)f?\((const )?(double|float) a\))\)$/\1 noexcept (true))/' \
+        -e 's/^(#define __NV_ATTR_UNUSED_FOR_LAUNCH __attribute__\(\()unused/\1used/' \
+        "${BUILD_DIR}/cuda.part/include/crt/"{math_functions.h,math_functions.hpp,host_runtime.h}
+    mv "${BUILD_DIR}/cuda.part" "${BUILD_DIR}/cuda"
 }
 
 clone_phase() {
     loginf b "Cloning repositories in parallel"
 
-    local pids=()
-
-    clone_async "${BUILD_DIR}/opus" "https://github.com/xiph/opus"
-    clone_async "${BUILD_DIR}/SVT-AV1" "${svt_fork_url}"
-    clone_async "${BUILD_DIR}/dav1d" "https://code.videolan.org/videolan/dav1d.git"
-    clone_async "${BUILD_DIR}/FFmpeg" "https://github.com/FFmpeg/FFmpeg"
+    # history in (versions from tags); old blobs out
+    clone_async "${BUILD_DIR}/opus" "https://github.com/xiph/opus" "--filter=blob:none"
+    clone_async "${BUILD_DIR}/SVT-AV1" "${svt_fork_url}" "--filter=blob:none"
+    clone_async "${BUILD_DIR}/dav1d" "https://code.videolan.org/videolan/dav1d.git" "--filter=blob:none"
+    clone_async "${BUILD_DIR}/FFmpeg" "https://github.com/FFmpeg/FFmpeg" "--filter=blob:none"
 
     [[ "${HW}" == cuda ]] && clone_async "${BUILD_DIR}/nv-codec-headers" "https://github.com/FFmpeg/nv-codec-headers" "--depth 1" || {
         mkdir -p "${BUILD_DIR}/vulkan"
@@ -339,27 +338,26 @@ clone_phase() {
     }
 
     ((mode_choice == 1)) && clone_async "${BUILD_DIR}/Vship" "https://codeberg.org/Line-fr/Vship" "--depth 1"
-    ((ENC_ON[avm])) && clone_async "${BUILD_DIR}/avm" "https://github.com/AOMediaCodec/avm" "--depth 1"
+    ((mode_choice == 1)) && [[ "${HW}" == cuda && ! -d "${BUILD_DIR}/cuda" ]] && { fetch_cuda & }
+    ((ENC_ON[avm])) && clone_async "${BUILD_DIR}/avm" "https://github.com/AOMediaCodec/avm" "--filter=blob:none --branch av2-enc"
     ((ENC_ON[vvenc])) && clone_async "${BUILD_DIR}/vvenc" "https://github.com/fraunhoferhhi/vvenc" "--depth 1"
     ((ENC_ON[vvenc] && mode_choice == 1)) && clone_async "${BUILD_DIR}/vvdec" "https://github.com/fraunhoferhhi/vvdec" "--depth 1"
     ((ENC_ON[x265])) && clone_async "${BUILD_DIR}/x265_git" "https://bitbucket.org/multicoreware/x265_git" "--depth 1"
     ((ENC_ON[x264])) && clone_async "${BUILD_DIR}/x264" "https://code.videolan.org/videolan/x264.git" "--depth 1"
 
-    local pid rc=0
-    for pid in "${pids[@]}"; do
-        wait "${pid}" || rc="${?}"
-    done
-    ((rc)) && exit 1
+    local pid
+    while wait -n -p pid; do :; done
+    [[ -v pid ]] && exit 1
 
     loginf g "Clones complete"
 }
 
 build_dav1d() {
-    [[ -f "${BUILD_DIR}/dav1d/lib/pkgconfig/dav1d.pc" ]] && return
+    [[ -f "${BUILD_DIR}/dav1d/install/lib/pkgconfig/dav1d.pc" ]] && return
 
     loginf b "Building dav1d"
 
-    local logfile="/tmp/build_dav1d_$.log"
+    local logfile="/tmp/build_dav1d_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/dav1d"
@@ -376,27 +374,16 @@ build_dav1d() {
 
     meson setup build --default-library=static \
         --buildtype=release \
+        --prefix="${BUILD_DIR}/dav1d/install" \
+        --libdir=lib \
         -Denable_tools=false \
         -Denable_examples=false \
         -Dbitdepths=8,16 \
         -Denable_asm=true >> "${logfile}" 2>&1
-    ninja -C build >> "${logfile}" 2>&1
+    ninja -C build install >> "${logfile}" 2>&1
 
-    mkdir -p "${BUILD_DIR}/dav1d/lib/pkgconfig"
-    cp "${BUILD_DIR}/dav1d/build/meson-private/dav1d.pc" "/tmp/dav1d.pc"
-    sed -i "s|prefix=/usr/local|prefix=${BUILD_DIR}/dav1d|g" "/tmp/dav1d.pc"
-    sed -i "s|includedir=\${prefix}/include|includedir=\${prefix}/include|g" "/tmp/dav1d.pc"
-    sed -i "s|libdir=\${prefix}/lib64|libdir=\${prefix}/build/src|g" "/tmp/dav1d.pc" 2> /dev/null || true
-    sed -i "s|libdir=\${prefix}/lib|libdir=\${prefix}/build/src|g" "/tmp/dav1d.pc" 2> /dev/null || true
-    cp /tmp/dav1d.pc "${BUILD_DIR}/dav1d/lib/pkgconfig/" && {
-        rm -f "${logfile}"
-        loginf g "dav1d built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "dav1d built successfully"
 }
 
 build_vulkan() {
@@ -404,7 +391,7 @@ build_vulkan() {
 
     loginf b "Building Vulkan (headers + loader)"
 
-    local logfile="/tmp/build_vulkan_$.log"
+    local logfile="/tmp/build_vulkan_$$.log"
     local install_dir="${BUILD_DIR}/vulkan/install"
     : > "${logfile}"
 
@@ -447,15 +434,9 @@ build_vulkan() {
 	Libs.private: -ldl -lpthread -lm
 	Cflags: -I\${includedir}
 	VKPC
-    [[ -f "${install_dir}/lib/libvulkan.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "Vulkan built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+
+    rm -f "${logfile}"
+    loginf g "Vulkan built successfully"
 }
 
 build_nvheaders() {
@@ -463,18 +444,13 @@ build_nvheaders() {
 
     loginf b "Installing nv-codec-headers"
 
-    local logfile="/tmp/build_nvheaders_$.log"
+    local logfile="/tmp/build_nvheaders_$$.log"
     : > "${logfile}"
 
-    make -C "${BUILD_DIR}/nv-codec-headers" PREFIX="${BUILD_DIR}/nv-codec-headers/install" install >> "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "nv-codec-headers installed"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    make -C "${BUILD_DIR}/nv-codec-headers" PREFIX="${BUILD_DIR}/nv-codec-headers/install" install >> "${logfile}" 2>&1
+
+    rm -f "${logfile}"
+    loginf g "nv-codec-headers installed"
 }
 
 build_vship() {
@@ -482,20 +458,15 @@ build_vship() {
 
     loginf b "Building Vship (${HW})"
 
-    local logfile="/tmp/build_vship_$.log"
+    local logfile="/tmp/build_vship_$$.log"
     : > "${logfile}"
 
     cp -f "${XAV_DIR}/vship.mk" "${BUILD_DIR}/Vship/xav.mk"
 
-    make -C "${BUILD_DIR}/Vship" -f xav.mk "build${HW}" >> "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "Vship built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    make -C "${BUILD_DIR}/Vship" -f xav.mk "build${HW}" >> "${logfile}" 2>&1
+
+    rm -f "${logfile}"
+    loginf g "Vship built successfully"
 }
 
 build_ffmpeg() {
@@ -503,9 +474,9 @@ build_ffmpeg() {
 
     loginf b "Building FFmpeg"
 
-    export PKG_CONFIG_PATH="${BUILD_DIR}/dav1d/lib/pkgconfig:${BUILD_DIR}/FFmpeg/install/lib/pkgconfig"
+    export PKG_CONFIG_PATH="${BUILD_DIR}/dav1d/install/lib/pkgconfig:${BUILD_DIR}/FFmpeg/install/lib/pkgconfig"
 
-    local logfile="/tmp/build_ffmpeg_$.log"
+    local logfile="/tmp/build_ffmpeg_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/FFmpeg"
@@ -584,6 +555,7 @@ __attribute__((always_inline)) int av_get_cpu_flags(void)\
         --extra-ldflags="-fuse-ld=lld -flto=full${hw_ldflags}" \
         --disable-shared \
         --enable-static \
+        --disable-debug \
         --pkg-config-flags="--static" \
         --disable-network \
         --disable-autodetect \
@@ -681,15 +653,10 @@ __attribute__((always_inline)) int av_get_cpu_flags(void)\
         "${hw_args[@]}" >> "${logfile}" 2>&1
 
     make -j"$(nproc)" >> "${logfile}" 2>&1
-    make install DESTDIR="${BUILD_DIR}/FFmpeg/install" prefix="" >> "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "FFmpeg built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    make install DESTDIR="${BUILD_DIR}/FFmpeg/install" prefix="" >> "${logfile}" 2>&1
+
+    rm -f "${logfile}"
+    loginf g "FFmpeg built successfully"
 }
 
 build_opus() {
@@ -697,7 +664,7 @@ build_opus() {
 
     loginf b "Building opus"
 
-    local logfile="/tmp/build_opus_$.log"
+    local logfile="/tmp/build_opus_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/opus"
@@ -715,15 +682,10 @@ build_opus() {
         -DOPUS_X86_PRESUME_AVX2=ON \
         -DOPUS_ENABLE_FLOAT_API=ON >> "${logfile}" 2>&1
     ninja -C build >> "${logfile}" 2>&1
-    ninja -C build install >> "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "opus built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    ninja -C build install >> "${logfile}" 2>&1
+
+    rm -f "${logfile}"
+    loginf g "opus built successfully"
 }
 
 build_svtav1() {
@@ -731,7 +693,7 @@ build_svtav1() {
 
     loginf b "Building SVT-AV1 (${svt_fork_name})"
 
-    local logfile="/tmp/build_svtav1_$.log"
+    local logfile="/tmp/build_svtav1_$$.log"
     local pgo_dir="${BUILD_DIR}/SVT-AV1/pgo"
     : > "${logfile}"
 
@@ -904,28 +866,24 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
 
     mkdir -p "${pgo_dir}"
     loginf b "Downloading PGO training video"
-    curl -L "https://media.xiph.org/video/derf/webm/Netflix_FoodMarket2_4096x2160_60fps_10bit_420.webm" -o "${pgo_dir}/i.webm" >> "${logfile}" 2>&1
+    curl -fL "https://media.xiph.org/video/derf/webm/Netflix_FoodMarket2_4096x2160_60fps_10bit_420.webm" -o "${pgo_dir}/i.webm" >> "${logfile}" 2>&1
     ffmpeg -hide_banner -v error -stats -y -nostdin -i "${pgo_dir}/i.webm" -frames:v 300 -vf "scale=1024:576:flags=lanczos+accurate_rnd+full_chroma_int:param0=4,setsar=1,setdar=16/9" -pix_fmt yuv420p10le -strict -1 -f rawvideo "${pgo_dir}/i.yuv" >> "${logfile}" 2>&1
     rm -f "${pgo_dir}/i.webm"
 
     cd Build/linux
     target_avx512 && HAS_512="enable-avx512" || HAS_512="disable-avx512"
     export LLVM_PROFILE_FILE="${pgo_dir}/%p.profraw"
+    # instrumented build goes to pgo: Bin/Release only ever holds the final lib
     loginf b "SVT-AV1 PGO generate"
-    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-gen -- -DCMAKE_C_FLAGS="${CFLAGS}" >> "${logfile}" 2>&1
+    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-gen -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${pgo_dir}" >> "${logfile}" 2>&1
     loginf b "Running PGO training encode"
-    "${BUILD_DIR}/SVT-AV1/Bin/Release/SvtAv1EncApp" -i "${pgo_dir}/i.yuv" -b /dev/null "${pgo_params[@]}" >> "${logfile}" 2>&1
+    "${pgo_dir}/SvtAv1EncApp" -i "${pgo_dir}/i.yuv" -b /dev/null "${pgo_params[@]}" >> "${logfile}" 2>&1
     loginf b "SVT-AV1 PGO use"
-    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-use -- -DCMAKE_C_FLAGS="${CFLAGS}" >> "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "SVT-AV1 built successfully"
-        rm -f "${pgo_dir}/i.yuv"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-use -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${BUILD_DIR}/SVT-AV1/Bin/Release" >> "${logfile}" 2>&1
+
+    rm -rf "${pgo_dir}"
+    rm -f "${logfile}"
+    loginf g "SVT-AV1 built successfully"
 }
 
 build_avm() {
@@ -933,13 +891,10 @@ build_avm() {
 
     loginf b "Building AVM (AV2 + TFLite)"
 
-    local logfile="/tmp/build_avm_$.log"
+    local logfile="/tmp/build_avm_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/avm"
-
-    git fetch origin av2-enc:av2-enc > /dev/null 2>&1
-    git switch av2-enc > /dev/null 2>&1
 
     sed -i '/^static void ensure_tflite_init(void \*\*context, MODEL_TYPE model_type) {$/i\
 static thread_local PartSplitContext *tls_part_split;' av2/encoder/part_split_prune_tflite.cc
@@ -1018,15 +973,8 @@ extern "C" void intra_dip_mode_prune_close(void **context) { *context = nullptr;
         echo end
     } | "${AR}" -M >> "${logfile}" 2>&1
 
-    [[ -f "${BUILD_DIR}/avm/build/libavm_full.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "AVM built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "AVM built successfully"
 }
 
 build_vvenc() {
@@ -1034,7 +982,7 @@ build_vvenc() {
 
     loginf b "Building VVenC"
 
-    local logfile="/tmp/build_vvenc_$.log"
+    local logfile="/tmp/build_vvenc_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/vvenc"
@@ -1089,15 +1037,8 @@ build_vvenc() {
         -DVVENC_ENABLE_TRACING=OFF >> "${logfile}" 2>&1
     ninja -C build vvenc >> "${logfile}" 2>&1
 
-    [[ -f "${BUILD_DIR}/vvenc/lib/release-static/libvvenc.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "VVenC built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "VVenC built successfully"
 }
 
 build_x265() {
@@ -1105,7 +1046,7 @@ build_x265() {
 
     loginf b "Building x265"
 
-    local logfile="/tmp/build_x265_$.log"
+    local logfile="/tmp/build_x265_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/x265_git/source"
@@ -1235,15 +1176,8 @@ void NALList::takeContents(NALList\& other)\
         -DWARNINGS_AS_ERRORS=OFF >> "${logfile}" 2>&1
     ninja -C build-xav x265-static >> "${logfile}" 2>&1
 
-    [[ -f "${BUILD_DIR}/x265_git/source/build-xav/libx265.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "x265 built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "x265 built successfully"
 }
 
 build_x264() {
@@ -1251,7 +1185,7 @@ build_x264() {
 
     loginf b "Building x264"
 
-    local logfile="/tmp/build_x264_$.log"
+    local logfile="/tmp/build_x264_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/x264"
@@ -1384,19 +1318,11 @@ void xav_x264_setup( x264_param_t *param )\
         --disable-lsmash \
         --disable-bashcompletion \
         --bit-depth=10 \
-        --chroma-format=420 \
-        --extra-ldflags="${LDFLAGS}" >> "${logfile}" 2>&1
+        --chroma-format=420 >> "${logfile}" 2>&1
     make -j"$(nproc)" libx264.a >> "${logfile}" 2>&1
 
-    [[ -f "${BUILD_DIR}/x264/libx264.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "x264 built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "x264 built successfully"
 }
 
 build_vvdec() {
@@ -1404,7 +1330,7 @@ build_vvdec() {
 
     loginf b "Building VVdeC"
 
-    local logfile="/tmp/build_vvdec_$.log"
+    local logfile="/tmp/build_vvdec_$$.log"
     : > "${logfile}"
 
     cd "${BUILD_DIR}/vvdec"
@@ -1441,27 +1367,17 @@ build_vvdec() {
         -DVVDEC_ENABLE_TRACING=OFF >> "${logfile}" 2>&1
     ninja -C build vvdec >> "${logfile}" 2>&1
 
-    [[ -f "${BUILD_DIR}/vvdec/lib/release-static/libvvdec.a" ]] && {
-        rm -f "${logfile}"
-        loginf g "VVdeC built successfully"
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    rm -f "${logfile}"
+    loginf g "VVdeC built successfully"
 }
 
 setup_toolchain() {
     export CC="clang"
     export CXX="clang++"
-    export LD="ld.lld"
     export AR="llvm-ar"
     export NM="llvm-nm"
     export RANLIB="llvm-ranlib"
     export STRIP="llvm-strip"
-    export OBJCOPY="llvm-objcopy"
-    export OBJDUMP="llvm-objdump"
     export VULKAN_SDK="${BUILD_DIR}/vulkan/install"
 
     export COMMON_FLAGS="-O3 -ffast-math -march=native -mtune=native \
@@ -1671,8 +1587,6 @@ main() {
         done
     } || select_encoders
 
-    config_file=".cargo/config.toml.static"
-
     case "${mode_choice}" in
         1)
             [[ "${HW}" == cuda ]] && feats="vship,cuda" || feats="vship"
@@ -1691,8 +1605,6 @@ main() {
         }
     done
     loginf g "Encoders: ${enc_list}"
-
-    ((mode_choice == 1)) && [[ "${HW}" == cuda && -z "$(find_bin nvcc)" ]] && install_deps
 
     loginf g "Hardware backend: ${HW}"
 
@@ -1719,7 +1631,7 @@ main() {
         while true; do
             echo -ne "${C}Fork: ${N}"
             read -r fork_choice
-            [[ "${fork_choice}" =~ ^[1-4]$ ]] && {
+            [[ "${fork_choice}" =~ ^[1-3]$ ]] && {
                 fork_idx=$((fork_choice - 1))
                 break
             }
@@ -1736,86 +1648,55 @@ main() {
 
     clone_phase
 
-    ((ENC_ON[avm])) && {
-        build_avm &
-        PID_AVM="${!}"
-    }
-
-    ((ENC_ON[vvenc])) && {
-        build_vvenc &
-        PID_VVENC="${!}"
-    }
-
-    ((ENC_ON[vvenc] && mode_choice == 1)) && {
-        build_vvdec &
-        PID_VVDEC="${!}"
-    }
-
-    ((ENC_ON[x265])) && {
-        build_x265 &
-        PID_X265="${!}"
-    }
-
-    ((ENC_ON[x264])) && {
-        build_x264 &
-        PID_X264="${!}"
-    }
+    ((ENC_ON[avm])) && { build_avm & }
+    ((ENC_ON[vvenc])) && { build_vvenc & }
+    ((ENC_ON[vvenc] && mode_choice == 1)) && { build_vvdec & }
+    ((ENC_ON[x265])) && { build_x265 & }
+    ((ENC_ON[x264])) && { build_x264 & }
 
     build_opus &
-    PID_OPUS="${!}"
+    build_svtav1 &
     build_dav1d &
     PID_DAV1D="${!}"
-    build_svtav1 &
-    PID_SVTAV1="${!}"
+    [[ "${HW}" == cuda ]] && { build_nvheaders & } || { build_vulkan & }
+    PID_HW="${!}"
 
-    [[ "${HW}" == cuda ]] && {
-        build_nvheaders &
-        PID_HW="${!}"
-    } || {
-        build_vulkan &
-        PID_HW="${!}"
-    }
-
-    wait "${PID_DAV1D}" && wait "${PID_HW}" || exit 1
-    build_ffmpeg &
-    PID_FFMPEG="${!}"
-
-    ((mode_choice == 1)) && {
-        build_vship &
-        PID_VSHIP="${!}"
-    }
-
-    wait "${PID_OPUS}" && wait "${PID_FFMPEG}" && wait "${PID_SVTAV1}" || exit 1
-    ((mode_choice == 1)) && { wait "${PID_VSHIP}" || exit 1; }
-    ((ENC_ON[avm])) && { wait "${PID_AVM}" || exit 1; }
-    ((ENC_ON[vvenc])) && { wait "${PID_VVENC}" || exit 1; }
-    ((ENC_ON[vvenc] && mode_choice == 1)) && { wait "${PID_VVDEC}" || exit 1; }
-    ((ENC_ON[x265])) && { wait "${PID_X265}" || exit 1; }
-    ((ENC_ON[x264])) && { wait "${PID_X264}" || exit 1; }
+    # reaped as they end: one failing ends the run; ffmpeg & vship start once dav1d and the hw headers are in
+    local pid deps=2
+    while wait -n -p pid; do
+        [[ "${pid}" == "${PID_DAV1D}" || "${pid}" == "${PID_HW}" ]] && ((--deps == 0)) && {
+            build_ffmpeg &
+            ((mode_choice == 1)) && { build_vship & }
+        }
+    done
+    [[ -v pid ]] && exit 1
 
     cd "${XAV_DIR}"
 
     loginf b "Configuring cargo"
-    cp -f "${config_file}" ".cargo/config.toml"
+    cp -f ".cargo/config.toml.static" ".cargo/config.toml"
     # rust and build.rs asm pick must target native cpu
     local march="${COMMON_FLAGS#*-march=}"
     march="${march%%[[:space:]]*}"
     sed -i "s/target-cpu=[A-Za-z0-9_.-]*/target-cpu=${march}/g" ".cargo/config.toml"
+    # rustflags from the caller's environment would replace (or add to) the config's
+    unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
 
     loginf b "Building XAV"
 
-    local logfile="/tmp/build_cargo_$.log"
+    local logfile="/tmp/build_cargo_$$.log"
 
-    cargo build --release ${cargo_features} > "${logfile}" 2>&1 && {
-        rm -f "${logfile}"
-        loginf g "Build complete: ${XAV_DIR}/target/x86_64-unknown-linux-gnu/release/xav"
-        ls -la "${XAV_DIR}/target/x86_64-unknown-linux-gnu/release/xav" --color=always
-    } || {
-        echo -e "\n${R}Build failed! Output:${N}\n"
-        cat "${logfile}"
-        rm -f "${logfile}"
-        exit 1
-    }
+    cargo build --release ${cargo_features} > "${logfile}" 2>&1
+
+    rm -f "${logfile}"
+    loginf g "Build complete: ${XAV_DIR}/target/x86_64-unknown-linux-gnu/release/xav"
+    ls -la "${XAV_DIR}/target/x86_64-unknown-linux-gnu/release/xav" --color=always
+
+    # install unlinks dest first; a running xav can be replaced
+    install -D "${XAV_DIR}/target/x86_64-unknown-linux-gnu/release/xav" "${HOME}/.local/bin/xav"
+    loginf g "Copied to: ${HOME}/.local/bin/xav"
+    [[ ":${PATH}:" == *":${HOME}/.local/bin"?(/)":"* ]] ||
+        echo -e "${R}\"${HOME}/.local/bin\" is not on your PATH; to call xav natively; add it on your path or move the binary to your preferred PATH.${N}"
 }
 
 main "${@}"

@@ -42,6 +42,7 @@ pub enum Error {
     WriteZero,
 }
 #[cfg(not(target_os = "linux"))]
+#[expect(clippy::error_impl_error, reason = "the name of the linux type")]
 pub type Error = StdError;
 
 pub type Result<T> = CoreResult<T, Error>;

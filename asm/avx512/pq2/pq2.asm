@@ -299,6 +299,21 @@ cextern dp
 %define d_i16 (ro + 7192)
 %define d_abs (ro + 7200)
 
+%if WIN64
+%define D_CSZ 80
+%define CRS
+%macro CRST 2+
+    add %1, [dp + D_CSZ]
+    %2
+    sub %1, [dp + D_CSZ]
+%endmacro
+%else
+%define CRS gs:
+%macro CRST 2+
+    %2
+%endmacro
+%endif
+
 cglobal pq2_ %+ M
     push r9
     push r10
@@ -4767,7 +4782,7 @@ cglobal pq2_ %+ M
     vpmaxsd zmm11, zmm18, [c_zero]{1to16}
     vcmpps k7, zmm3, zmm17, 21
     vpermw zmm8, zmm12, zmm11
-    vmovdqu16 [gs:r6], ymm8
+    CRST r6, vmovdqu16 [CRS r6], ymm8
     korw k1, k6, k7
     kmovw [r14+1288], k1
     lea r2d, [r12 + r3*2]
@@ -5782,7 +5797,7 @@ cglobal pq2_ %+ M
     vpmaxsd zmm11, zmm18, [c_zero]{1to16}
     vcmpps k7, zmm3, zmm17, 21
     vpermw zmm8, zmm12, zmm11
-    vmovdqu16 [gs:r6], ymm8
+    CRST r6, vmovdqu16 [CRS r6], ymm8
     korw k1, k6, k7
     kmovw [r14+1288], k1
     kmovq k1, [r13 + 1280]
@@ -6367,7 +6382,7 @@ cglobal pq2_ %+ M
 .fc3:
     mov [r4 + r6], r2w
     shr r2d, 16
-    mov [gs:r4 + r6], r2w
+    CRST r4, mov [CRS r4 + r6], r2w
     inc r9d
     cmp r9d, r5d
     jb .fc2

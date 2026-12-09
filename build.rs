@@ -22,6 +22,24 @@ fn fd_static_libs(primary_paths: &[String], lib_name: &str) {
     }
 }
 
+fn lib(name: &str) -> String {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        format!("{name}.lib")
+    } else {
+        format!("lib{name}.a")
+    }
+}
+
+// nasm-rs knows lib.exe for msvc host
+fn nasm() -> nasm_rs::Build {
+    let mut b = nasm_rs::Build::new();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        b.archiver("llvm-lib");
+        b.archiver_is_msvc(true);
+    }
+    b
+}
+
 fn git(dir: &str, args: &[&str]) -> String {
     Command::new("git")
         .args(["-C", dir])
@@ -74,23 +92,19 @@ fn triple(path: &str, key: &str, parts: [&str; 3]) -> Option<String> {
 }
 
 #[cfg(all(feature = "vship", feature = "cuda"))]
-fn cuda_ver() -> String {
-    ["/opt/cuda", "/usr/local/cuda"]
-        .iter()
-        .find_map(|d| {
-            field(
-                &format!("{d}/include/cuda_runtime_api.h"),
-                "#define CUDART_VERSION",
-            )
-        })
-        .and_then(|v| v.parse::<u32>().ok())
-        .map_or_else(
-            || "unknown".to_owned(),
-            |n| format!("{}.{}.{}", n / 1000, n % 1000 / 10, n % 10),
-        )
+fn cuda_ver(src: &str) -> String {
+    field(
+        &format!("{src}/cuda/include/cuda_runtime_api.h"),
+        "#define CUDART_VERSION",
+    )
+    .and_then(|v| v.parse::<u32>().ok())
+    .map_or_else(
+        || "unknown".to_owned(),
+        |n| format!("{}.{}.{}", n / 1000, n % 1000 / 10, n % 10),
+    )
 }
 
-#[cfg(feature = "vship")]
+#[cfg(all(feature = "vship", not(windows)))]
 fn mesa() -> Option<String> {
     [
         "/usr/lib64/pkgconfig/dri.pc",
@@ -110,7 +124,31 @@ fn mesa() -> Option<String> {
     })
 }
 
-#[cfg(feature = "vship")]
+#[cfg(all(feature = "vship", windows))]
+fn gpu() -> String {
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | % { $_.PNPDeviceID + ' ' + $_.DriverVersion }",
+        ])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    for (id, name) in [
+        ("VEN_10DE", "NVIDIA"),
+        ("VEN_1002", "AMD"),
+        ("VEN_8086", "Intel"),
+    ] {
+        if let Some(l) = out.lines().find(|l| l.contains(id)) {
+            return format!("{name} {}", l.rsplit(' ').next().unwrap_or_default().trim());
+        }
+    }
+    "unknown".to_owned()
+}
+
+#[cfg(all(feature = "vship", not(windows)))]
 fn gpu() -> String {
     let ids: Vec<String> = fs::read_dir("/sys/class/drm")
         .into_iter()
@@ -378,7 +416,7 @@ fn stamp_versions(home: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         );
 
         #[cfg(feature = "cuda")]
-        println!("cargo:rustc-env=XAV_V_CUDA={}", cuda_ver());
+        println!("cargo:rustc-env=XAV_V_CUDA={}", cuda_ver(&src));
 
         #[cfg(not(feature = "cuda"))]
         {
@@ -410,24 +448,21 @@ const LDS: &str = "SECTIONS { .tpad : { *(.plt) *(.iplt) *(.tpad) __xav_tlen = A
 
 fn ds2(set: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
     let out = env::var("OUT_DIR")?;
-    let lx = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
-    let mut b = nasm_rs::Build::new();
+    let mut b = nasm();
     b.include("asm");
     b.include(format!("asm/{set}"));
     b.include(format!("asm/{set}/ds2"));
     b.file(format!("asm/{set}/ds2/ro.asm"));
-    if lx {
-        b.file("asm/srun.asm");
-        b.file(format!("asm/{set}/ds2/tab.asm"));
-        b.define("PC", Some(if set == "avx512" { "384" } else { "192" }));
-        if env::var("CARGO_FEATURE_VSHIP").is_ok() {
-            b.define("VSHIP", None);
-        }
-        for m in 11..=120 {
-            let f = format!("{out}/sc_{m}.asm");
-            fs::write(&f, format!("%define M {m}\n%include \"scal.asm\"\n"))?;
-            b.file(f);
-        }
+    b.file("asm/srun.asm");
+    b.file(format!("asm/{set}/ds2/tab.asm"));
+    b.define("PC", Some(if set == "avx512" { "384" } else { "192" }));
+    if env::var("CARGO_FEATURE_VSHIP").is_ok() {
+        b.define("VSHIP", None);
+    }
+    for m in 11..=120 {
+        let f = format!("{out}/sc_{m}.asm");
+        fs::write(&f, format!("%define M {m}\n%include \"scal.asm\"\n"))?;
+        b.file(f);
     }
     for m in 11..=120 {
         let f = format!("{out}/ds2_{m}.asm");
@@ -436,32 +471,30 @@ fn ds2(set: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     b.compile("xavds2")?;
     println!("cargo:rustc-link-lib=static=xavds2");
-    if lx {
-        let mut p = nasm_rs::Build::new();
-        p.include("asm");
-        p.include(format!("asm/{set}/pq2"));
-        p.file(format!("asm/{set}/pq2/ro.asm"));
-        for m in 11..=120 {
-            let f = format!("{out}/pq2_{m}.asm");
-            fs::write(&f, format!("%define M {m}\n%include \"pq2.asm\"\n"))?;
-            p.file(f);
-        }
-        p.compile("xavpq2")?;
-        println!("cargo:rustc-link-lib=static=xavpq2");
-        let mut g = nasm_rs::Build::new();
-        let gn = format!("asm/{set}/gn");
-        g.include(&gn);
-        let mut v = fs::read_dir(&gn)?.collect::<Result<Vec<_>, _>>()?;
-        v.sort_by_key(fs::DirEntry::path);
-        for e in v
-            .iter()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "asm"))
-        {
-            g.file(e.path());
-        }
-        g.compile("xavgn")?;
-        println!("cargo:rustc-link-lib=static=xavgn");
+    let mut p = nasm();
+    p.include("asm");
+    p.include(format!("asm/{set}/pq2"));
+    p.file(format!("asm/{set}/pq2/ro.asm"));
+    for m in 11..=120 {
+        let f = format!("{out}/pq2_{m}.asm");
+        fs::write(&f, format!("%define M {m}\n%include \"pq2.asm\"\n"))?;
+        p.file(f);
     }
+    p.compile("xavpq2")?;
+    println!("cargo:rustc-link-lib=static=xavpq2");
+    let mut g = nasm();
+    let gn = format!("asm/{set}/gn");
+    g.include(&gn);
+    let mut v = fs::read_dir(&gn)?.collect::<Result<Vec<_>, _>>()?;
+    v.sort_by_key(fs::DirEntry::path);
+    for e in v
+        .iter()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "asm"))
+    {
+        g.file(e.path());
+    }
+    g.compile("xavgn")?;
+    println!("cargo:rustc-link-lib=static=xavgn");
     Ok(())
 }
 
@@ -477,7 +510,7 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
             None
         };
         if let Some(set) = set {
-            let mut b = nasm_rs::Build::new();
+            let mut b = nasm();
             b.include("asm");
             b.file("asm/dec.asm");
             b.file("asm/pb.asm");
@@ -563,13 +596,16 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
 }
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
-    let home = env::var("HOME")?;
+    let home = env::var("HOME").or_else(|_| env::var("USERPROFILE"))?;
 
     stamp_versions(&home)?;
     build_asm()?;
 
     println!("cargo:rustc-link-search=native={home}/.local/src/FFmpeg/install/lib");
-    println!("cargo:rustc-link-search=native={home}/.local/src/dav1d/build/src");
+    println!("cargo:rustc-link-search=native={home}/.local/src/dav1d/install/lib");
+    // not version stamped; rebuilt would not be relinked
+    println!("cargo:rerun-if-changed={home}/.local/src/FFmpeg/install/lib");
+    println!("cargo:rerun-if-changed={home}/.local/src/opus/install/lib");
 
     println!("cargo:rustc-link-lib=static=swresample");
     println!("cargo:rustc-link-lib=static=avformat");
@@ -581,17 +617,18 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         println!("cargo:rustc-link-search=native={home}/.local/src/vulkan/install/lib");
         println!("cargo:rustc-link-lib=static=vulkan");
+        println!("cargo:rerun-if-changed={home}/.local/src/vulkan/install/lib");
     }
 
     fd_static_libs(
         &[format!("{home}/.local/src/opus/install/lib")],
-        "libopus.a",
+        &lib("opus"),
     );
     println!("cargo:rustc-link-lib=static=opus");
 
     fd_static_libs(
         &[format!("{home}/.local/src/SVT-AV1/Bin/Release")],
-        "libSvtAv1Enc.a",
+        &lib("SvtAv1Enc"),
     );
     println!("cargo:rustc-link-lib=static=SvtAv1Enc");
 
@@ -608,8 +645,8 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     #[cfg(feature = "vvenc")]
     {
         let vvenc_dir = format!("{home}/.local/src/vvenc/lib/release-static");
-        if !Path::new(&format!("{vvenc_dir}/libvvenc.a")).exists() {
-            return Err(format!("{vvenc_dir}/libvvenc.a not found").into());
+        if !Path::new(&format!("{vvenc_dir}/{}", lib("vvenc"))).exists() {
+            return Err(format!("{vvenc_dir}/{} not found", lib("vvenc")).into());
         }
         println!("cargo:rustc-link-search=native={vvenc_dir}");
         println!("cargo:rustc-link-lib=static=vvenc");
@@ -617,8 +654,8 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         #[cfg(feature = "vship")]
         {
             let vvdec_dir = format!("{home}/.local/src/vvdec/lib/release-static");
-            if !Path::new(&format!("{vvdec_dir}/libvvdec.a")).exists() {
-                return Err(format!("{vvdec_dir}/libvvdec.a not found").into());
+            if !Path::new(&format!("{vvdec_dir}/{}", lib("vvdec"))).exists() {
+                return Err(format!("{vvdec_dir}/{} not found", lib("vvdec")).into());
             }
             println!("cargo:rustc-link-search=native={vvdec_dir}");
             println!("cargo:rustc-link-lib=static=vvdec");
@@ -628,8 +665,8 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     #[cfg(feature = "x265")]
     {
         let x265_dir = format!("{home}/.local/src/x265_git/source/build-xav");
-        if !Path::new(&format!("{x265_dir}/libx265.a")).exists() {
-            return Err(format!("{x265_dir}/libx265.a not found").into());
+        if !Path::new(&format!("{x265_dir}/{}", lib("x265"))).exists() {
+            return Err(format!("{x265_dir}/{} not found", lib("x265")).into());
         }
         println!("cargo:rustc-link-search=native={x265_dir}");
         println!("cargo:rustc-link-lib=static=x265");
@@ -658,10 +695,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         {
             fd_static_libs(
                 &[
-                    "/opt/cuda/lib64".to_owned(),
-                    "/usr/local/cuda/lib64".to_owned(),
+                    format!("{home}/.local/src/cuda/lib"),
+                    format!("{home}/.local/src/cuda/lib/x64"),
                 ],
-                "libcudart_static.a",
+                &lib("cudart_static"),
             );
             println!("cargo:rustc-link-lib=static=cudart_static");
             println!("cargo:rustc-link-lib=dylib=cuda");
@@ -679,8 +716,13 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // Our asm indexes rodata tables as [table + reg*scale] amd64
-        // cant encode rip-relative; nasm emits a 32-bit absolute
+        // ffmpeg's random seed
+        println!("cargo:rustc-link-lib=dylib=bcrypt");
+        // the ucrt keeps vsnprintf (vvenc.rs) out of line here
+        #[cfg(feature = "vvenc")]
+        println!("cargo:rustc-link-lib=dylib=legacy_stdio_definitions");
+        // asm indexes rodata tables as [table + reg*scale] amd64
+        // rip-relative not possible; nasm emits a 32-bit absolute
         // displacement (ADDR32)
         let args: &[&str] = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             &["/BASE:0x10000000", "/FIXED"]
@@ -697,12 +739,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        let stat = env::var("CARGO_CFG_TARGET_FEATURE")
-            .is_ok_and(|f| f.split(',').any(|x| x == "crt-static"));
-        println!(
-            "cargo:rustc-link-lib={}=m",
-            if stat { "static" } else { "dylib" }
-        );
+        println!("cargo:rustc-link-lib=dylib=m");
         let ld = format!("{}/xav.ld", env::var("OUT_DIR")?);
         fs::write(&ld, LDS)?;
         println!("cargo:rustc-link-arg=-Wl,-T,{ld}");

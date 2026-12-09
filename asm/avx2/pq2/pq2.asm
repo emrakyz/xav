@@ -321,6 +321,21 @@ cextern dp
 %define d_po (ro + 9824)
 %define d_yp (ro + 9856)
 
+%if WIN64
+%define D_CSZ 80
+%define CRS
+%macro CRST 2+
+    add %1, [dp + D_CSZ]
+    %2
+    sub %1, [dp + D_CSZ]
+%endmacro
+%else
+%define CRS gs:
+%macro CRST 2+
+    %2
+%endmacro
+%endif
+
 cglobal pq2_ %+ M
     push r9
     push r10
@@ -5679,7 +5694,7 @@ cglobal pq2_ %+ M
     vmovmskps r2d, ymm3
     mov [r14+644], r2b
     vmovdqu [r6], xmm1
-    vextracti128 [gs:r6], ymm1, 1
+    CRST r6, vextracti128 [CRS r6], ymm1, 1
     lea r2d, [r12 + r3*4]
     and r2d, 32767
     prefetcht1 [r2 + .period]
@@ -6793,7 +6808,7 @@ cglobal pq2_ %+ M
     vmovmskps r2d, ymm3
     mov [r14+644], r2b
     vmovdqu [r6], xmm1
-    vextracti128 [gs:r6], ymm1, 1
+    CRST r6, vextracti128 [CRS r6], ymm1, 1
     lea r2, [r11 - 32]
     sub r2, [rsp + 6760]
     vmovd xmm3, r2d
@@ -7367,7 +7382,7 @@ cglobal pq2_ %+ M
 .fc3:
     mov [r4 + r6], r2w
     shr r2d, 16
-    mov [gs:r4 + r6], r2w
+    CRST r4, mov [CRS r4 + r6], r2w
     inc r9d
     cmp r9d, r5d
     jb .fc2

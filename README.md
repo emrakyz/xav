@@ -26,6 +26,11 @@
 
 ## How
 ```
+# Linux; much better
 ./build.sh
-xav -h
+```
+
+## Windows [more info](https://github.com/emrakyz/xav/issues/32#issuecomment-7566157829)
+```
+.\build.ps1
 ```

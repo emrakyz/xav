@@ -1,0 +1,29 @@
+[env]
+RUSTFLAGS = "-C debuginfo=0 -C target-cpu=native -C opt-level=3 -C codegen-units=1 -C strip=symbols -C panic=immediate-abort -Z unstable-options -C linker=lld-link -C lto=fat -C embed-bitcode=yes -C target-feature=+crt-static -C relocation-model=static -Z panic_abort_tests -Z location-detail=none -Z fmt-debug=none -C llvm-args=-inline-threshold=1000 -C llvm-args=-extra-vectorizer-passes -C llvm-args=-enable-ext-tsp-block-placement -C link-args=/OPT:REF,/OPT:ICF,/OPT:LLDLTO=3,/MLLVM:-inline-threshold=1000,/MLLVM:-enable-ext-tsp-block-placement,/MLLVM:-extra-vectorizer-passes"
+
+[build]
+target = "x86_64-pc-windows-msvc"
+rustflags = [
+    "-C", "debuginfo=0",
+    "-C", "target-cpu=native",
+    "-C", "opt-level=3",
+    "-C", "codegen-units=1",
+    "-C", "strip=symbols",
+    "-C", "panic=immediate-abort",
+    "-Z", "unstable-options",
+    "-Z", "panic_abort_tests",
+    "-Z", "location-detail=none",
+    "-Z", "fmt-debug=none",
+    "-C", "linker=lld-link",
+    "-C", "lto=fat",
+    "-C", "llvm-args=-inline-threshold=1000",
+    "-C", "llvm-args=-extra-vectorizer-passes",
+    "-C", "llvm-args=-enable-ext-tsp-block-placement",
+    "-C", "embed-bitcode=yes",
+    "-C", "target-feature=+crt-static",
+    "-C", "relocation-model=static",
+    "-C", "link-args=/OPT:REF /OPT:ICF /OPT:LLDLTO=3 /MLLVM:-inline-threshold=1000 /MLLVM:-enable-ext-tsp-block-placement /MLLVM:-extra-vectorizer-passes",
+]
+
+[unstable]
+build-std = ["std"]

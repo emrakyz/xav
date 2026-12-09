@@ -239,9 +239,8 @@ pub fn merge_out(
     let mut paths: Vec<PathBuf> = Vec::new();
     for e in read_dir(enc_dir)?.filter_map(Result::ok) {
         let p = e.path();
-        if !p
-            .extension()
-            .is_some_and(|ext| ext == args.encoder.extension())
+        if p.extension()
+            .is_none_or(|ext| ext != args.encoder.extension())
         {
             continue;
         }

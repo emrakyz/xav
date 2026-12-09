@@ -11,6 +11,8 @@ use core::{
         Ordering::{Acquire, Relaxed, Release},
     },
 };
+#[cfg(not(target_os = "linux"))]
+use std::sync::{Mutex as StdMutex, MutexGuard as StdGuard, OnceLock as StdOnceLock, PoisonError};
 
 #[cfg(target_os = "linux")]
 use crate::sys::{futex_wait, futex_wake};
@@ -25,7 +27,7 @@ pub struct Mutex<T> {
     value: UnsafeCell<T>,
 }
 #[cfg(not(target_os = "linux"))]
-pub struct Mutex<T>(std::sync::Mutex<T>);
+pub struct Mutex<T>(StdMutex<T>);
 
 #[cfg(target_os = "linux")]
 unsafe impl<T: Send> Send for Mutex<T> {}
@@ -55,16 +57,12 @@ impl<T> Mutex<T> {
 impl<T> Mutex<T> {
     #[inline]
     pub const fn new(value: T) -> Self {
-        Self(std::sync::Mutex::new(value))
+        Self(StdMutex::new(value))
     }
 
     #[inline]
     pub fn lock(&self) -> Guard<'_, T> {
-        Guard(
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        Guard(self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -90,7 +88,7 @@ pub struct Guard<'a, T> {
     mtx: &'a Mutex<T>,
 }
 #[cfg(not(target_os = "linux"))]
-pub struct Guard<'a, T>(std::sync::MutexGuard<'a, T>);
+pub struct Guard<'a, T>(StdGuard<'a, T>);
 
 impl<T> Deref for Guard<'_, T> {
     type Target = T;
@@ -135,7 +133,7 @@ pub struct OnceLock<T> {
     value: UnsafeCell<MaybeUninit<T>>,
 }
 #[cfg(not(target_os = "linux"))]
-pub struct OnceLock<T>(std::sync::OnceLock<T>);
+pub struct OnceLock<T>(StdOnceLock<T>);
 
 #[cfg(target_os = "linux")]
 unsafe impl<T: Send> Send for OnceLock<T> {}
@@ -203,7 +201,7 @@ impl<T> OnceLock<T> {
 impl<T> OnceLock<T> {
     #[inline]
     pub const fn new() -> Self {
-        Self(std::sync::OnceLock::new())
+        Self(StdOnceLock::new())
     }
 
     #[inline]

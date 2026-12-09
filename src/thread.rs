@@ -4,6 +4,8 @@ use alloc::{boxed::Box, vec::Vec};
 #[cfg(target_os = "linux")]
 use core::ffi::c_void;
 #[cfg(not(target_os = "linux"))]
+use core::num::NonZero;
+#[cfg(not(target_os = "linux"))]
 use core::ptr::from_ref;
 #[cfg(not(target_os = "linux"))]
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -22,7 +24,10 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 #[cfg(not(target_os = "linux"))]
-use std::thread::{available_parallelism as std_ap, sleep as std_sleep};
+use std::thread::{
+    JoinHandle as StdJoinHandle, Scope as StdScope, ScopedJoinHandle as StdScopedJoinHandle,
+    available_parallelism as std_ap, scope as std_scope, sleep as std_sleep, spawn as std_spawn,
+};
 
 #[cfg(not(target_os = "linux"))]
 use crate::plat::xav_plat_wake as futex_wake;
@@ -306,29 +311,30 @@ pub fn sleep(dur: Duration) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub struct JoinHandle<T>(std::thread::JoinHandle<T>);
+pub struct JoinHandle<T>(StdJoinHandle<T>);
 
 #[cfg(not(target_os = "linux"))]
 impl<T> JoinHandle<T> {
+    // panic aborts: no thread ends with one to hand over
     pub fn join(self) -> T {
-        self.0.join().unwrap()
+        unsafe { self.0.join().unwrap_unchecked() }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
 #[repr(transparent)]
-pub struct Scope<'scope, 'env: 'scope>(std::thread::Scope<'scope, 'env>);
+pub struct Scope<'scope, 'env: 'scope>(StdScope<'scope, 'env>);
 
 #[cfg(not(target_os = "linux"))]
 pub struct ScopedJoinHandle<'scope, T> {
-    h: std::thread::ScopedJoinHandle<'scope, T>,
+    h: StdScopedJoinHandle<'scope, T>,
     park: Arc<AtomicU32>,
 }
 
 #[cfg(not(target_os = "linux"))]
 impl<T> ScopedJoinHandle<'_, T> {
     pub fn join(self) -> T {
-        self.h.join().unwrap()
+        unsafe { self.h.join().unwrap_unchecked() }
     }
 
     pub fn thread(&self) -> Thread {
@@ -363,7 +369,7 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    JoinHandle(std::thread::spawn(move || {
+    JoinHandle(std_spawn(move || {
         let park = Arc::new(AtomicU32::new(0));
         CUR.set(Arc::as_ptr(&park));
         f()
@@ -371,17 +377,17 @@ where
 }
 
 #[cfg(all(not(target_os = "linux"), feature = "vship"))]
-pub struct PHandle(std::thread::JoinHandle<()>);
+pub struct PHandle(StdJoinHandle<()>);
 
 #[cfg(all(not(target_os = "linux"), feature = "vship"))]
 pub fn pspawn<F: FnOnce() + Send + 'static>(f: F) -> PHandle {
-    PHandle(std::thread::spawn(f))
+    PHandle(std_spawn(f))
 }
 
 #[cfg(all(not(target_os = "linux"), feature = "vship"))]
 impl PHandle {
     pub fn join(self) {
-        self.0.join().unwrap();
+        unsafe { self.0.join().unwrap_unchecked() };
     }
 }
 
@@ -390,7 +396,7 @@ pub fn scope<'env, F, T>(f: F) -> T
 where
     F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T,
 {
-    std::thread::scope(|s| f(unsafe { &*from_ref(s).cast() }))
+    std_scope(|s| f(unsafe { &*from_ref(s).cast() }))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -406,7 +412,7 @@ pub fn available_parallelism() -> usize {
 #[cold]
 #[inline(never)]
 fn compute() -> usize {
-    let n = std_ap().map_or(1, |n| n.get());
+    let n = std_ap().map_or(1, NonZero::get);
     NPROC.store(n, Relaxed);
     n
 }

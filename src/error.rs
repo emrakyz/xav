@@ -152,7 +152,7 @@ pub fn signals(handler: usize) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn reraise(_: i32) {}
+pub const fn reraise(_: i32) {}
 
 #[cold]
 #[inline(never)]

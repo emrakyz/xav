@@ -9,6 +9,8 @@ use core::{
     ptr::{copy_nonoverlapping, from_ref},
     str::from_utf8,
 };
+#[cfg(not(target_os = "linux"))]
+use std::path::{Path as StdPath, PathBuf as StdPathBuf};
 
 #[cfg(target_os = "linux")]
 use crate::{
@@ -30,9 +32,9 @@ pub struct Path([u8]);
 pub struct PathBuf(Vec<u8>);
 
 #[cfg(not(target_os = "linux"))]
-pub type Path = std::path::Path;
+pub type Path = StdPath;
 #[cfg(not(target_os = "linux"))]
-pub type PathBuf = std::path::PathBuf;
+pub type PathBuf = StdPathBuf;
 
 #[cold]
 #[inline(never)]

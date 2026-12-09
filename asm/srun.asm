@@ -1,3 +1,32 @@
+%ifidn __OUTPUT_FORMAT__, win64
+%define WIN64  1
+%define A1     rcx
+%define A1D    ecx
+%define A2     rdx
+%define A3     r8
+%define SHD    32
+%define SARG   sarg
+%define SGK    sgk
+%define DSXI   dsxi
+%define DS2W   ds2w
+%define DSGW   dsgw
+%define RODATA .rdata
+%define WSTK   0xc0000
+%else
+%define WIN64  0
+%define A1     rdi
+%define A1D    edi
+%define A2     rsi
+%define A3     rdx
+%define SHD    0
+%define SARG   xav_sarg
+%define SGK    xav_sgk
+%define DSXI   xav_dsxi
+%define DS2W   xav_ds2w
+%define DSGW   xav_dsgw
+%define RODATA .rodata
+%endif
+
 %define CAP    128
 %define TAIL   (CAP*12)
 %define RSZ    1600
@@ -47,6 +76,77 @@
 %define GR     1024
 %endif
 
+%if WIN64
+%if PC == 384
+%define NX     1
+%else
+%define NX     10
+%endif
+%define RFR    (56 + 16*NX)
+
+%macro XSV 2
+%assign xi 0
+%rep %1
+%assign xr xi + 6
+    vmovdqa      [rsp + %2 + xi*16], xmm %+ xr
+%assign xi xi + 1
+%endrep
+%endmacro
+
+%macro XRS 2
+%assign xi 0
+%rep %1
+%assign xr xi + 6
+    vmovdqa      xmm %+ xr, [rsp + %2 + xi*16]
+%assign xi xi + 1
+%endrep
+%endmacro
+
+%macro WPRO 0
+    push         rdi
+    push         rsi
+    sub          rsp, 200
+    XSV          10, 32
+%endmacro
+
+%macro WEPI 0
+    XRS          10, 32
+    add          rsp, 200
+    pop          rsi
+    pop          rdi
+%endmacro
+
+%macro FREE 2
+    mov          rcx, %1
+    xor          edx, edx
+    mov          r8d, 0x8000
+    call         [rel __imp_VirtualFree]
+%endmacro
+
+%macro RDS 0
+%endmacro
+
+%macro RD 0
+    call         rdh
+%endmacro
+%else
+%macro FREE 2
+    mov          rdi, %1
+    mov          rsi, %2
+    mov          eax, 11
+    syscall
+%endmacro
+
+%macro RDS 0
+    xor          edi, edi
+%endmacro
+
+%macro RD 0
+    xor          eax, eax
+    syscall
+%endmacro
+%endif
+
 extern xav_ds2
 extern xav_rol
 extern xav_rof
@@ -71,9 +171,19 @@ extern xav_ds2kq
 extern xav_ds2c
 extern xav_ds2g
 extern xav_ds2s
+%if WIN64
+extern __imp_CreateThread
+extern __imp_WaitForMultipleObjects
+extern __imp_CloseHandle
+extern __imp_VirtualAlloc
+extern __imp_VirtualFree
+extern __imp_GetStdHandle
+extern __imp_ReadFile
+%else
 extern pthread_create
 extern pthread_join
 extern __xav_txl
+%endif
 extern xav_pack_10b_rem
 extern GN
 extern GP
@@ -102,9 +212,11 @@ global xav_dsgr
 global xav_dsgq
 %endif
 
+%if WIN64 == 0
 SECTION .txa align=2097152
 
 txa:
+%endif
 
 SECTION .bss align=4096
 
@@ -137,10 +249,13 @@ gwc:     resq 1
 ghc:     resq 1
 sci:     resq 1
 dli:     resq 1
+%if WIN64
+hin:     resq 1
+%endif
 xav_ds2f: resb 1
 xav_rs:  resb 1
 
-SECTION .rodata align=64
+SECTION RODATA align=64
 
 %if PC == 384
 rfree: dd 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
@@ -170,7 +285,11 @@ kih:   db 2, 3, 2, 3, 6, 7, 6, 7, 10, 11, 10, 11, 14, 15, 14, 15
 riota: dd 0, 1, 2, 3, 4, 5, 6, 7, 8
 %endif
 
+%if WIN64
+align 16
+%else
 SECTION .rofr progbits alloc noexec nowrite align=16
+%endif
 
 rimg:  dq xav_ds2 - 88
        dd xav_rol, LS
@@ -472,9 +591,11 @@ xav_ds2i:
     shl          r11, 32
     lea          rdx, [rdi + r11]
     vzeroupper
+%if WIN64 == 0
     jmp          rocp
 
 SECTION .text.xav_ds2i progbits alloc exec nowrite align=1
+%endif
 
 rocp:
     movzx        esi, byte [rel xav_rs]
@@ -492,7 +613,7 @@ rocp:
 
 SECTION .text
 
-xav_ds2w:
+DS2W:
     mov          rcx, [rel gm]
     mov          r8d, ecx
     shl          r8d, 6
@@ -677,6 +798,15 @@ w4:
 
 xav_amap:
 amap:
+%if WIN64
+    sub          rsp, 40
+    xor          ecx, ecx
+    mov          rdx, rsi
+    mov          r8d, 0x3000
+    mov          r9d, 4
+    call         [rel __imp_VirtualAlloc]
+    add          rsp, 40
+%else
     xor          edi, edi
     mov          edx, 3
     mov          r10d, 0x22
@@ -689,6 +819,7 @@ amap:
     mov          eax, 28
     syscall
     mov          rax, rdi
+%endif
     ret
 
 %ifdef VSHIP
@@ -705,6 +836,14 @@ run:
     push         r13
     push         r14
     push         r15
+%if WIN64
+    push         rdi
+    push         rsi
+    sub          rsp, RFR
+    XSV          NX, 48
+    mov          r15, rax
+    mov          rbx, rcx
+%else
     sub          rsp, 8
     mov          r15, rax
     mov          rbx, rdi
@@ -720,6 +859,7 @@ run:
     mov          edx, 25
     mov          eax, 28
     syscall
+%endif
     mov          rax, [rbx + C_RING]
     mov          [rel pring], rax
     mov          rax, [rbx + C_BUF]
@@ -794,11 +934,22 @@ run:
     mov          rbp, [r15 + rax*8]
 %assign i 0
 %rep ST
+%if WIN64
+    xor          ecx, ecx
+    mov          edx, WSTK
+    mov          r8, rbp
+    xor          r9d, r9d
+    mov          [rsp + 32], r9
+    mov          [rsp + 40], r9
+    call         [rel __imp_CreateThread]
+    mov          [rel tid + i*8], rax
+%else
     mov          edi, tid + i*8
     xor          esi, esi
     mov          rdx, rbp
     xor          ecx, ecx
     call         pthread_create
+%endif
 %assign i i + 1
 %endrep
     mov          rax, [rel dli]
@@ -807,9 +958,22 @@ run:
     jmp          [r15 + rax*8]
 
 fcore:
-    sub          rsp, 8
-    mov          edi, sj
+    sub          rsp, 8 + SHD
+    mov          A1D, sj
     call         xav_spmc_close
+%if WIN64
+    mov          ecx, ST
+    mov          edx, tid
+    mov          r8d, 1
+    or           r9d, -1
+    call         [rel __imp_WaitForMultipleObjects]
+%assign i 0
+%rep ST
+    mov          rcx, [rel tid + i*8]
+    call         [rel __imp_CloseHandle]
+%assign i i + 1
+%endrep
+%else
 %assign i 0
 %rep ST
     mov          rdi, [rel tid + i*8]
@@ -817,30 +981,32 @@ fcore:
     call         pthread_join
 %assign i i + 1
 %endrep
-    mov          rdi, [rel rec + J_SLOT]
-    mov          rsi, [rel ssiz]
-    mov          eax, 11
-    syscall
-    add          rsp, 8
+%endif
+    FREE         [rel rec + J_SLOT], [rel ssiz]
+    add          rsp, 8 + SHD
     ret
 fin:
     call         fcore
     jmp          epi
 pcut:
     call         fcore
-    mov          rdi, [rel cbuf]
-    mov          rsi, [rbx + E_PKG]
+    mov          A1, [rel cbuf]
+    mov          A2, [rbx + E_PKG]
     call         xav_ds2g
     jmp          pend
 pfin:
     call         fcore
 pend:
-    mov          rdi, [rel pbuf]
-    mov          rsi, [rel psz]
-    mov          eax, 11
-    syscall
+    FREE         [rel pbuf], [rel psz]
 epi:
+%if WIN64
+    XRS          NX, 48
+    add          rsp, RFR
+    pop          rsi
+    pop          rdi
+%else
     add          rsp, 8
+%endif
     pop          r15
     pop          r14
     pop          r13
@@ -862,10 +1028,9 @@ prd:
     mov          rsi, r12
     mov          rdx, [rel plen]
 prdr:
-    xor          edi, edi
+    RDS
 .r:
-    xor          eax, eax
-    syscall
+    RD
     test         rax, rax
     jle          .x
     add          rsi, rax
@@ -880,32 +1045,40 @@ s0%2:
     push         rbp
     push         r12
     push         r13
+%if WIN64
+    WPRO
+%else
     sub          rsp, 8
     mov          rax, [rel xav_dp + D_CSZ]
     wrgsbase     rax
+%endif
     mov          r12, [rel kern]
     mov          rbp, [rel pring]
 %%l:
-    mov          edi, sj
+    mov          A1D, sj
     call         xav_spmc_recv
     test         rax, rax
     jz           %%x
     mov          rbx, rax
-    mov          rdi, [rax + J_SLOT]
-    mov          rsi, [rax + J_DST]
+    mov          A1, [rax + J_SLOT]
+    mov          A2, [rax + J_DST]
     mov          r13, [rax + J_ENT]
     call         r12
-    mov          edi, sf
-    mov          rsi, rbx
+    mov          A1D, sf
+    mov          A2, rbx
     call         xav_mpsc_send
     lock dec     qword [r13 + E_CNT]
     jnz          %%l
-    mov          rdi, rbp
-    mov          rsi, [r13 + E_PKG]
+    mov          A1, rbp
+    mov          A2, [r13 + E_PKG]
     call         %1
     jmp          %%l
 %%x:
+%if WIN64
+    WEPI
+%else
     add          rsp, 8
+%endif
     pop          r13
     pop          r12
     pop          rbp
@@ -921,41 +1094,46 @@ sx%2:
     push         r13
     push         r14
     push         r15
+%if WIN64
+    WPRO
+%else
     sub          rsp, 8
     mov          rax, [rel xav_dp + D_CSZ]
     wrgsbase     rax
+%endif
     mov          r12, [rel kern]
     mov          rbp, [rel ost]
     mov          rsi, [rel osz]
     call         amap
     mov          r15, rax
 %%l:
-    mov          edi, sj
+    mov          A1D, sj
     call         xav_spmc_recv
     test         rax, rax
     jz           %%x
     mov          rbx, rax
-    mov          rdi, [rax + J_SLOT]
+    mov          A1, [rax + J_SLOT]
     mov          r13, [rax + J_DST]
     mov          r14, [rax + J_ENT]
-    mov          rsi, r15
+    mov          A2, r15
     call         r12
-    mov          edi, sf
-    mov          rsi, rbx
+    mov          A1D, sf
+    mov          A2, rbx
     call         xav_mpsc_send
     call         rbp
     lock dec     qword [r14 + E_CNT]
     jnz          %%l
-    mov          rdi, [rel pring]
-    mov          rsi, [r14 + E_PKG]
+    mov          A1, [rel pring]
+    mov          A2, [r14 + E_PKG]
     call         %1
     jmp          %%l
 %%x:
-    mov          rdi, r15
-    mov          rsi, [rel osz]
-    mov          eax, 11
-    syscall
+    FREE         r15, [rel osz]
+%if WIN64
+    WEPI
+%else
     add          rsp, 8
+%endif
     pop          r15
     pop          r14
     pop          r13
@@ -966,22 +1144,22 @@ sx%2:
 %endmacro
 
 %macro JOB 0
-    mov          edi, sf
+    mov          A1D, sf
     call         xav_mpsc_recv
     mov          r14, rax
     call         [rax + J_FILL]
     mov          [r14 + J_DST], rbp
     mov          [r14 + J_ENT], rbx
-    mov          edi, sj
-    mov          rsi, r14
+    mov          A1D, sj
+    mov          A2, r14
     call         xav_spmc_send
     add          rbp, [r14 + J_FSZ]
     dec          r13
 %endmacro
 
 %macro PKG 1
-    mov          rdi, [rel cbuf]
-    mov          rsi, rbx
+    mov          A1, [rel cbuf]
+    mov          A2, rbx
     call         %1
     mov          rbp, rax
 %endmacro
@@ -993,7 +1171,7 @@ d%5:
 %%c:
     PKG          %4
 %%f:
-    mov          rdi, r12
+    mov          A1, r12
     call         %1
     cmp          byte [r12 + V_EOF], 0
     jne          %%e
@@ -1008,36 +1186,41 @@ d%5:
 %%s:
     cmp          qword [rbx + E_CH], 0
     je           fin
-    mov          rdi, r12
-    mov          rsi, rbx
+    mov          A1, r12
+    mov          A2, rbx
     call         xav_ds2s
     jmp          %%n
 %%e:
-    mov          rdi, rbx
-    mov          rsi, r13
-    mov          rdx, [rel fsz]
+    mov          A1, rbx
+    mov          A2, r13
+    mov          A3, [rel fsz]
     call         xav_ds2c
     mov          rax, r13
     neg          rax
     lock xadd    [rbx + E_CNT], rax
     cmp          rax, r13
     jne          %%y
-    mov          rdi, [rel pring]
-    mov          rsi, [rbx + E_PKG]
+    mov          A1, [rel pring]
+    mov          A2, [rbx + E_PKG]
     call         %3
 %%y:
     add          rbx, E_SZ
     mov          r13, [rbx + E_CNT]
     test         r13, r13
     jz           %%s
-    mov          rdi, r12
-    mov          rsi, rbx
+    mov          A1, r12
+    mov          A2, rbx
     call         xav_ds2s
     jmp          %%c
 %endmacro
 
 %macro DLP 2
 d%2:
+%if WIN64
+    mov          ecx, -10
+    call         [rel __imp_GetStdHandle]
+    mov          [rel hin], rax
+%endif
     mov          rax, [rel yp]
     lea          rcx, [rax + rax*2]
     shr          rcx, 1
@@ -1070,10 +1253,9 @@ d%2:
 %%f:
     mov          rsi, r12
     mov          rdx, [rel plen]
-    xor          edi, edi
+    RDS
 %%r:
-    xor          eax, eax
-    syscall
+    RD
     test         rax, rax
     jle          pcut
     add          rsi, rax
@@ -1133,14 +1315,24 @@ xav_gwo: resd 1
 np:      resd 1
 scd:     resb 1
 
+%if WIN64
+SECTION RODATA
+align 8
+%else
 SECTION .rog progbits alloc noexec nowrite align=8
+%endif
 
 tgn:   dq g0n, gxn, d0n, d1n, d2n
 %ifdef VSHIP
 tgq:   dq g0q, gxq, d0q, d1q, d2q
 %endif
 
+%if WIN64
+SECTION .text
+align 64
+%else
 SECTION .txg progbits alloc exec nowrite align=64
+%endif
 
 %macro GI 2
     SINP
@@ -1184,7 +1376,7 @@ SECTION .txg progbits alloc exec nowrite align=64
     jmp          .gd
 %endmacro
 
-xav_sarg:
+SARG:
     xor          eax, eax
     xor          ecx, ecx
     xor          r10d, r10d
@@ -1258,7 +1450,7 @@ xav_sarg:
     xor          eax, eax
     ret
 
-xav_sgk:
+SGK:
     movzx        r8d, byte [rel scd]
     cmp          r8d, 2
     je           .o
@@ -1314,13 +1506,13 @@ xav_sgk:
     xor          eax, eax
     ret
 
-xav_dsxi:
+DSXI:
     cmp          dword [rel xav_gwo], 0
     je           xav_ds2i
 xav_dsgi:
     GI           GN, GP
 
-xav_dsgw:
+DSGW:
     mov          eax, [rel xav_gwo]
     mov          edx, [rel gi + 24]
     mov          ecx, eax
@@ -1367,6 +1559,26 @@ xav_dsgw:
     ret
 
 gp3:
+%if WIN64
+    sub          rsp, 40
+    mov          rcx, r15
+    mov          edx, [rel gpq]
+    mov          r8d, [rel xav_gwo]
+    mov          r9d, [rel gi + 24]
+    mov          [rsp + 32], r13
+    call         xav_pack_10b_rem
+    mov          rcx, [rel gof + 40]
+    add          rcx, r15
+    mov          edx, [rel xav_gwo]
+    mov          r8d, [rel gpq + 4]
+    mov          r9d, [rel gi + 24]
+    mov          rax, [rel gpq + 8]
+    add          rax, r13
+    mov          [rsp + 32], rax
+    call         xav_pack_10b_rem
+    add          rsp, 40
+    ret
+%else
     sub          rsp, 8
     mov          rdi, r15
     mov          esi, [rel gpq]
@@ -1383,6 +1595,7 @@ gp3:
     add          r8, r13
     add          rsp, 8
     jmp          xav_pack_10b_rem
+%endif
 
 %macro SG0 2
 g0%2:
@@ -1390,7 +1603,11 @@ g0%2:
     push         r12
     push         r13
     push         r14
+%if WIN64
+    WPRO
+%else
     sub          rsp, 8
+%endif
     mov          eax, 1
     lock xadd    [rel gtc], rax
     imul         rax, [rel gi + 16]
@@ -1398,7 +1615,7 @@ g0%2:
     mov          r12, rax
     mov          r14, [rel gi]
 %%l:
-    mov          edi, sj
+    mov          A1D, sj
     call         xav_spmc_recv
     test         rax, rax
     jz           %%x
@@ -1420,17 +1637,21 @@ g0%2:
     mov          r13, [rax + J_ENT]
     mov          rdi, r12
     call         r14
-    mov          edi, sf
-    mov          rsi, rbx
+    mov          A1D, sf
+    mov          A2, rbx
     call         xav_mpsc_send
     lock dec     qword [r13 + E_CNT]
     jnz          %%l
-    mov          rdi, [rel pring]
-    mov          rsi, [r13 + E_PKG]
+    mov          A1, [rel pring]
+    mov          A2, [r13 + E_PKG]
     call         %1
     jmp          %%l
 %%x:
+%if WIN64
+    WEPI
+%else
     add          rsp, 8
+%endif
     pop          r14
     pop          r13
     pop          r12
@@ -1446,7 +1667,11 @@ gx%2:
     push         r13
     push         r14
     push         r15
+%if WIN64
+    WPRO
+%else
     sub          rsp, 8
+%endif
     mov          eax, 1
     lock xadd    [rel gtc], rax
     imul         rax, [rel gi + 16]
@@ -1465,7 +1690,7 @@ gx%2:
     vpaddq       ymm1, ymm1, [rel gof + 32]
     vmovdqu      [r12 + 32], ymm1
 %%l:
-    mov          edi, sj
+    mov          A1D, sj
     call         xav_spmc_recv
     test         rax, rax
     jz           %%x
@@ -1477,22 +1702,23 @@ gx%2:
     mov          r14, [rax + J_ENT]
     mov          rdi, r12
     call         [rel gi]
-    mov          edi, sf
-    mov          rsi, rbx
+    mov          A1D, sf
+    mov          A2, rbx
     call         xav_mpsc_send
     call         rbp
     lock dec     qword [r14 + E_CNT]
     jnz          %%l
-    mov          rdi, [rel pring]
-    mov          rsi, [r14 + E_PKG]
+    mov          A1, [rel pring]
+    mov          A2, [r14 + E_PKG]
     call         %1
     jmp          %%l
 %%x:
-    mov          rdi, r15
-    mov          rsi, [rel osz]
-    mov          eax, 11
-    syscall
+    FREE         r15, [rel osz]
+%if WIN64
+    WEPI
+%else
     add          rsp, 8
+%endif
     pop          r15
     pop          r14
     pop          r13
@@ -1514,3 +1740,75 @@ xav_dsgq:
 xav_dsgr:
     lea          rax, [rel tgn]
     jmp          run
+
+%if WIN64
+%macro SV 2-3
+%1:
+    push         rdi
+    push         rsi
+    mov          rdi, rcx
+%if %0 > 2
+    mov          rsi, rdx
+%endif
+    call         %2
+    pop          rsi
+    pop          rdi
+    ret
+%endmacro
+
+SV xav_sarg, SARG, 2
+SV xav_sgk, SGK, 2
+SV xav_ds2w, DS2W
+
+xav_dsgw:
+    push         rdi
+    mov          edi, ecx
+    call         DSGW
+    pop          rdi
+    ret
+
+xav_dsxi:
+    push         rdi
+    push         rsi
+    push         rcx
+    sub          rsp, 176
+    XSV          10, 16
+    mov          rax, [rsp + 264]
+    mov          [rsp], rax
+    mov          edi, edx
+    mov          esi, r8d
+    mov          edx, r9d
+    mov          ecx, [rsp + 240]
+    mov          r8d, [rsp + 248]
+    mov          r9, [rsp + 256]
+    call         DSXI
+    mov          rcx, [rsp + 176]
+    mov          [rcx], rax
+    mov          [rcx + 8], rdx
+    XRS          10, 16
+    mov          rax, rcx
+    add          rsp, 184
+    pop          rsi
+    pop          rdi
+    ret
+
+rdh:
+    push         rbp
+    push         rdx
+    mov          rbp, rsp
+    and          rsp, -16
+    sub          rsp, 48
+    mov          rcx, [rel hin]
+    mov          r8, rdx
+    mov          rdx, rsi
+    lea          r9, [rsp + 40]
+    mov          qword [rsp + 32], 0
+    call         [rel __imp_ReadFile]
+    neg          eax
+    sbb          eax, eax
+    and          eax, [rsp + 40]
+    mov          rsp, rbp
+    pop          rdx
+    pop          rbp
+    ret
+%endif
