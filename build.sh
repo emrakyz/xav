@@ -911,6 +911,11 @@ static thread_local DipContext *tls_dip;' av2/encoder/intra_dip_mode_prune_tflit
     sed -i '/^extern "C" void intra_dip_mode_prune_close(void \*\*context) {$/,/^}$/c\
 extern "C" void intra_dip_mode_prune_close(void **context) { *context = nullptr; }' av2/encoder/intra_dip_mode_prune_tflite.cc
 
+    # avm uses MAX_RATIONAL_FACTOR w/ lanczos off too; its header comes only w/ lanczos on
+    sed -i '0,/^#if CONFIG_LANCZOS_RESAMPLE$/s//#include "common\/lanczos_resample.h"\n&/' av2/encoder/scale.c
+    # avm turns fma contraction off for arm64 & x86 determinism
+    sed -i '/ffp-contract=off/d' cmake/avm_configure.cmake
+
     sed -i 's|^    \*kf_group_err +=$|    if (kf_group_err != NULL) *kf_group_err +=|' av2/encoder/pass2_strategy.c
 
     sed -i '\|generic/avm_scale.c"$|d;\|generic/gen_scalers.c"$|d' avm_scale/avm_scale.cmake
