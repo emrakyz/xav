@@ -879,11 +879,11 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
     export LLVM_PROFILE_FILE="${pgo_dir}/%p.profraw"
     # instrumented build goes to pgo: Bin/Release only ever holds the final lib
     loginf b "SVT-AV1 PGO generate"
-    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-gen -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${pgo_dir}" >> "${logfile}" 2>&1
+    ./build.sh asm=nasm static disable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-gen -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_C_FLAGS_RELEASE="-DNDEBUG ${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${pgo_dir}" >> "${logfile}" 2>&1
     loginf b "Running PGO training encode"
     "${pgo_dir}/SvtAv1EncApp" -i "${pgo_dir}/i.yuv" -b /dev/null "${pgo_params[@]}" >> "${logfile}" 2>&1
     loginf b "SVT-AV1 PGO use"
-    ./build.sh asm=nasm static enable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-use -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${BUILD_DIR}/SVT-AV1/Bin/Release" >> "${logfile}" 2>&1
+    ./build.sh asm=nasm static disable-lto "${HAS_512}" native jobs="$(nproc)" release verbose log-quiet enable-pgo pgo-dir="${pgo_dir}" pgo-compile-use -- -DCMAKE_C_FLAGS="${CFLAGS}" -DCMAKE_C_FLAGS_RELEASE="-DNDEBUG ${CFLAGS}" -DCMAKE_OUTPUT_DIRECTORY="${BUILD_DIR}/SVT-AV1/Bin/Release" >> "${logfile}" 2>&1
 
     rm -rf "${pgo_dir}"
     rm -f "${logfile}"

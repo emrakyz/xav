@@ -979,8 +979,8 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
     # ModeDecisionContext is alignof 32 from plain calloc 16B; ucrt has no aligned block free() takes
     # assumed alignment is capped instead; llvm-profdata by name; path has a space, sh -c merges
     # nasm.exe by its full name; svt's script tests -x dir/nasm (true in msys for nasm.exe) & hands cmake that path, no such file
-    $svt_args = "asm=nasm.exe", "static", "enable-lto", "${HAS_512}", "native", "jobs=${env:NUMBER_OF_PROCESSORS}", "release", "verbose", "log-quiet", "enable-pgo", "pgo-dir=${pgo_dir}"
-    $svt_cmake = "-DCMAKE_C_FLAGS=${env:CFLAGS} -fmax-type-align=16", "-DLLVM_PROFDATA=llvm-profdata"
+    $svt_args = "asm=nasm.exe", "static", "disable-lto", "${HAS_512}", "native", "jobs=${env:NUMBER_OF_PROCESSORS}", "release", "verbose", "log-quiet", "enable-pgo", "pgo-dir=${pgo_dir}"
+    $svt_cmake = "-DCMAKE_C_FLAGS=${env:CFLAGS} -fmax-type-align=16", "-DCMAKE_C_FLAGS_RELEASE=-DNDEBUG ${env:CFLAGS}", "-DLLVM_PROFDATA=llvm-profdata"
     # instrumented build goes to pgo; Bin/Release holds the final lib
     loginf b "SVT-AV1 PGO generate"
     sh ./build.sh @svt_args pgo-compile-gen -- @svt_cmake "-DCMAKE_OUTPUT_DIRECTORY=${pgo_dir}" >> "${logfile}" 2>&1
