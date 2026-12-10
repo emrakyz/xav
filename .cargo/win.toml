@@ -25,5 +25,9 @@ rustflags = [
     "-C", "link-args=/OPT:REF /OPT:ICF /OPT:LLDLTO=3 /MLLVM:-inline-threshold=1000 /MLLVM:-enable-ext-tsp-block-placement /MLLVM:-extra-vectorizer-passes",
 ]
 
+# rustc's own pick is link.exe; coreutils' from git
+[target.x86_64-pc-windows-msvc]
+linker = "lld-link"
+
 [unstable]
 build-std = ["std"]

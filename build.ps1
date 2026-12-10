@@ -21,47 +21,161 @@ function has_nvidia { [bool](Get-CimInstance Win32_VideoController | Where-Objec
 # cards b4 turing: device id below 1E00
 function old_nvidia { [bool](Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -match '^PCI\\VEN_10DE&DEV_(0|1[0-9A-D])') }
 
+# self-contained; nothing installed, registered or taken from the machine
+# name = url ({0}: version; newest that has file), folder of exes, zip entries to take, [version when nothing lists it]
+$TOOLS = [ordered]@{
+    zstd         = 'https://github.com/facebook/zstd/releases/download/v{0}/zstd-v{0}-win64.zip', '', '^[^/]+/(.+)$'
+    llvm         = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-{0}/clang+llvm-{0}-x86_64-pc-windows-msvc.tar.zst', 'bin'
+    nasm         = 'https://www.nasm.us/pub/nasm/releasebuilds/{0}/win64/nasm-{0}-win64.zip', '', '^[^/]+/(.+)$'
+    cmake        = 'https://github.com/Kitware/CMake/releases/download/v{0}/cmake-{0}-windows-x86_64.zip', 'bin', '^[^/]+/(.+)$'
+    ninja        = 'https://github.com/ninja-build/ninja/releases/download/v{0}/ninja-win.zip', '', '(.+)'
+    meson        = 'https://github.com/mesonbuild/meson/releases/download/{0}/meson-{0}-64.msi', 'bin'
+    ffmpeg       = 'https://github.com/GyanD/codexffmpeg/releases/download/{0}/ffmpeg-{0}-essentials_build.zip', '', '^[^/]+/bin/(ffmpeg\.exe)$'
+    make         = 'https://downloads.sourceforge.net/project/ezwinports/make-{0}-without-guile-w32-bin.zip', 'bin', '(.+)', '4.4.1'
+    'pkg-config' = 'https://downloads.sourceforge.net/project/pkgconfiglite/{0}/pkg-config-lite-{0}_bin-win32.zip', 'bin', '^[^/]+/(.+)$', '0.28-1'
+    rustup       = 'https://static.rust-lang.org/rustup/archive/{0}/x86_64-pc-windows-msvc/rustup-init.exe', ''
+}
+$UPDATE = $false
+
+# newest version that has its file from project release feed, folder listing or version file (it's rate limited, no api)
+function latest($name) {
+    $url, $null, $null, $fixed = $TOOLS[$name]
+    if ($fixed) { return $fixed }
+    $list = switch -Regex ($url) {
+        'github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/' {
+            $repo = "https://github.com/$($Matches[1])/releases"
+            $tag = [regex]::Escape($Matches[2]).Replace('\{0}', '(\d+(?:\.\d+)+)')
+            # one marked latest & recent ones; new release can lack its windows file
+            [regex]::Matches("$(curl -fsSIL "${repo}/latest") $(curl -fsSL "${repo}.atom")", "/releases/tag/${tag}(?=[`"\s])").ForEach{ $_.Groups[1].Value }
+        }
+        'nasm\.us' { [regex]::Matches("$(curl -fsSL ($url -replace '\{0}/.*'))", 'href="(\d+(?:\.\d+)+)/"').ForEach{ $_.Groups[1].Value } }
+        'rust-lang\.org' { [regex]::Match("$(curl -fsSL https://static.rust-lang.org/rustup/release-stable.toml)", "(?<!-)version = '([\d.]+)'").Groups[1].Value }
+    }
+    foreach ($v in $list | Sort-Object { [version]$_ } -Descending -Unique) {
+        & { $PSNativeCommandUseErrorActionPreference = $false; curl -fsIL ($url -f $v) > $null }
+        if (!$LASTEXITCODE) { return $v }
+    }
+    throw "${name}: no version found"
+}
+
+# zip entries matching $re; each to its first capture below $dest
+function unzip($zip, $dest, $re) {
+    $z = [IO.Compression.ZipFile]::OpenRead($zip)
+    foreach ($e in $z.Entries) {
+        if ($e.Name -and $e.FullName -match $re) {
+            $out = "${dest}/$($Matches[1])"
+            $null = [IO.Directory]::CreateDirectory((Split-Path $out))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+        }
+    }
+    $z.Dispose()
+}
+
+# folder existing is complete & filled as .part & renamed. $new (version) is asked when missing or update
+function stage($name, $new, $fill) {
+    $dir = "${OPT}/${name}"
+    if ((Test-Path $dir) -and !$UPDATE) { return }
+    $ver = & $new
+    if ((Test-Path $dir) -and (Get-Content "${dir}/.version") -eq $ver) { return }
+    loginf b "Fetching ${name} ${ver}"
+    Remove-Item -Recurse -Force -ErrorAction Ignore "${dir}.part"
+    $null = New-Item -ItemType Directory "${dir}.part"
+    & $fill "${dir}.part" $ver
+    $ver > "${dir}.part/.version"
+    Remove-Item -Recurse -Force -ErrorAction Ignore $dir
+    Move-Item "${dir}.part" $dir
+}
+
 function install_deps {
-    # winget id & cmd that shows it there
-    $pkgs = [ordered]@{
-        'Git.Git' = 'git'; 'Rustlang.Rustup' = 'rustup'; 'NASM.NASM' = 'nasm'; 'LLVM.LLVM' = 'clang'; 'Kitware.CMake' = 'cmake'
-        'Ninja-build.Ninja' = 'ninja'; 'mesonbuild.meson' = 'meson'; 'Gyan.FFmpeg.Essentials' = 'ffmpeg'
-        'ezwinports.make' = 'make'; 'bloodrock.pkg-config-lite' = 'pkg-config'
+    foreach ($i in $TOOLS.Keys) {
+        stage $i { latest $i } {
+            param($d, $ver)
+            $url, $null, $re, $null = $TOOLS[$i]
+            $url = $url -f $ver
+            $file = "${d}/$(Split-Path -Leaf $url)"
+            curl -fsSL $url -o $file
+            switch -Regex ($url) {
+                '\.zip$' { unzip $file $d $re }
+                # only what the build runs; windows' tar, msys' globs its arguments
+                '\.zst$' {
+                    $top = (Split-Path -Leaf $url) -replace '\.tar\.zst$'
+                    $take = (-split 'clang clang++ lld-link llvm-ar llvm-lib llvm-nm llvm-ranlib llvm-strip llvm-rc llvm-mt llvm-profdata llvm-strings llvm-objcopy llvm-objdump llvm-dlltool llvm-readobj').ForEach{ "${top}/bin/${_}.exe" }
+                    zstd -dc --long=30 $file | & "${env:SystemRoot}\System32\tar.exe" -xf - -C $d --strip-components 1 @take "${top}/lib/clang"
+                }
+                # administrative install; unpacks, installs nothing
+                '\.msi$' {
+                    $msi = Start-Process msiexec "/a `"$($file.Replace('/', '\'))`" /qn TARGETDIR=`"$("${d}/msi".Replace('/', '\'))`"" -Wait -PassThru
+                    if ($msi.ExitCode) { throw "msiexec: $($msi.ExitCode)" }
+                    Move-Item (Split-Path (Get-ChildItem -Recurse "${d}/msi" -Filter "${i}.exe")[0].FullName) "${d}/bin"
+                    Remove-Item -Recurse -Force -ErrorAction Ignore "${d}/msi"
+                }
+                '\.exe$' { Move-Item $file "${d}/${i}.exe" }
+            }
+            Remove-Item -ErrorAction Ignore $file
+        }
     }
 
-    # winget exits non-zero for restart; what's still missing is named after installs
-    $PSNativeCommandUseErrorActionPreference = $false
-    foreach ($i in $pkgs.Keys) {
-        if (!(find_bin $pkgs[$i])) { winget install -e --id $i --accept-source-agreements --accept-package-agreements }
+    # msvc crt, stl & cl (nvcc host compiler), windows sdk; microsoft own archives, what its installer would unpack
+    stage msvc {
+        curl -fsSL https://aka.ms/vs/18/stable/channel -o "${TMP}/xav_vs"
+        $url = ((Get-Content -Raw "${TMP}/xav_vs" | ConvertFrom-Json -AsHashtable).channelItems | Where-Object id -EQ 'Microsoft.VisualStudio.Manifests.VisualStudio').payloads[0].url
+        curl -fsSL $url -o "${TMP}/xav_vs"
+        $script:VSPKGS = (Get-Content -Raw "${TMP}/xav_vs" | ConvertFrom-Json -AsHashtable).packages
+        Remove-Item "${TMP}/xav_vs"
+        # the toolset its installer takes as latest; the highest id is a preview
+        @(($VSPKGS | Where-Object id -EQ 'Microsoft.VisualCpp.CRT.Headers').dependencies.Keys)[0] -replace '^Microsoft\.VC\.|\.CRT.*'
+    } {
+        param($d, $ver)
+        # store has what names say is uwp only; oldnames, legacy_stdio_definitions
+        foreach ($i in 'CRT.Headers.base', 'CRT.x64.Desktop.base', 'CRT.x64.Store.base', 'Tools.HostX64.TargetX64.base', 'Tools.HostX64.TargetX64.Res.base') {
+            $id = "Microsoft.VC.${ver}.${i}"
+            $url = @(($VSPKGS | Where-Object id -EQ $id).payloads | Where-Object fileName -In "${id}.vsix", "${id}.enu.vsix")[0].url
+            curl -fsSL $url -o "${d}/vsix"
+            unzip "${d}/vsix" $d '^Contents/VC/Tools/MSVC/[^/]+/(.+)$'
+        }
+        Remove-Item "${d}/vsix"
     }
-    # msvc is platform sdk (crt, stl, windows kit); cl is nvcc's host compiler
-    if (!(vs_path)) {
-        winget install -e --id Microsoft.VisualStudio.BuildTools --accept-source-agreements --accept-package-agreements `
-            --override '--quiet --wait --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100'
-    }
-    set_path
-
-    if (find_bin rustup) {
-        rustup toolchain install nightly
-        rustup component add rust-src --toolchain nightly
-        rustup default nightly
-        rustup update
+    $nuget = 'https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp'
+    stage winsdk {
+        (curl -fsSL "${nuget}/index.json" | ConvertFrom-Json).versions -notmatch '-' | Sort-Object { [version]$_ } | Select-Object -Last 1
+    } {
+        param($d, $ver)
+        curl -fsSL "${nuget}/${ver}/microsoft.windows.sdk.cpp.${ver}.nupkg" -o "${d}/nupkg"
+        unzip "${d}/nupkg" "${d}/include" '^c/Include/[^/]+/(.+)$'
+        curl -fsSL "${nuget}.x64/${ver}/microsoft.windows.sdk.cpp.x64.${ver}.nupkg" -o "${d}/nupkg"
+        unzip "${d}/nupkg" "${d}/lib" '^c/((?:ucrt|um)/x64/.+)$'
+        Remove-Item "${d}/nupkg"
     }
 }
 
 $BUILD_DIR = "${HOME}/.local/src".Replace('\', '/')
-$null = New-Item -ItemType Directory -Force "${BUILD_DIR}"
+$OPT = "${HOME}/.local/opt".Replace('\', '/')
+$null = New-Item -ItemType Directory -Force "${BUILD_DIR}", "${OPT}"
 $XAV_DIR = "${PWD}".Replace('\', '/')
 $TMP = "${env:TEMP}".Replace('\', '/')
 # "$$" a build func is other process; logs of run carry id of first
 if (!$job) { $env:XAV_PID = $PID }
-$VSWHERE = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 
-# installer writes registry; this proc still has the PATH it was started with
-# msys sh/sed/grep must win over system32
+$env:RUSTUP_HOME = "${OPT}/rust/rustup".Replace('/', '\')
+$env:CARGO_HOME = "${OPT}/rust/cargo".Replace('/', '\')
+# clang, lld-link, cargo & cl take crt and sdk from here; VCINSTALLDIR set, no look for visualstudio
+$env:VCINSTALLDIR = $env:VCToolsInstallDir = "${OPT}/msvc/".Replace('/', '\')
+$env:INCLUDE = "${OPT}/msvc/include;${OPT}/winsdk/include/ucrt;${OPT}/winsdk/include/um;${OPT}/winsdk/include/shared;${OPT}/winsdk/include/winrt;${OPT}/winsdk/include/cppwinrt".Replace('/', '\')
+$env:LIB = "${OPT}/msvc/lib/x64;${OPT}/winsdk/lib/ucrt/x64;${OPT}/winsdk/lib/um/x64".Replace('/', '\')
+$env:EXTERNAL_INCLUDE = $env:CL = $env:_CL_ = $env:LINK = $env:_LINK_ = $null
+
+# git & pwsh are what the machine must have; git brings msys (sh, sed, grep, perl)
+if (!(Get-Command git -ErrorAction Ignore)) {
+    & { $PSNativeCommandUseErrorActionPreference = $false; winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements }
+    $env:PATH += ';' + [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+}
+
+# only own tools, msys (sh/sed/grep must win over system32). nothing else from machine PATH
 function set_path {
-    $env:PATH = "${env:ProgramFiles}\Git\usr\bin;${env:ProgramFiles}\LLVM\bin;${env:ProgramFiles}\NASM;${HOME}\.cargo\bin;${HOME}\.local\src\cuda\bin;" +
-        [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH', 'User') + ";${env:PATH}"
+    $git = (Resolve-Path "$(git --exec-path)/../../..").Path
+    $env:PATH = (@("${git}/usr/bin", "${git}/cmd") + $TOOLS.Keys.ForEach{ "${OPT}/${_}/$($TOOLS[$_][1])" } +
+        "${OPT}/rust/rustup/toolchains/nightly-x86_64-pc-windows-msvc/bin", "${BUILD_DIR}/cuda/bin", "${env:SystemRoot}/System32", "${env:SystemRoot}",
+        "${env:SystemRoot}/System32/WindowsPowerShell/v1.0", (Split-Path (Get-Command pwsh).Source) -join ';').Replace('/', '\')
 }
 set_path
 
@@ -141,16 +255,7 @@ function wait_n {
     }
 }
 
-function vs_path {
-    if (Test-Path $VSWHERE) { & $VSWHERE -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
-}
-
 function detect_deps {
-    $script:RUSTC_VERSION = if (find_bin rustc) { "$(rustc --version)" } else { '' }
-
-    $script:HAS_HARD_REQS = $RUSTC_VERSION -like '*nightly*' -and (vs_path) -and
-        (find_bin nasm) -and (find_bin lld-link) -and (find_bin clang) -and (find_bin llvm-ar)
-
     $env:HW = if (has_nvidia) { 'cuda' } else { 'vulkan' }
 }
 
@@ -162,7 +267,7 @@ function ensure_rustup_nightly {
 
     if (!((rustup toolchain list) -match '^nightly')) {
         loginf b "Installing Rust ${W}nightly${B} toolchain"
-        rustup toolchain install nightly --component rust-src
+        rustup toolchain install nightly --no-self-update --profile minimal --component rust-src
         loginf g "Rust ${W}nightly${G} installed"
     }
 
@@ -182,18 +287,13 @@ function ensure_rustup_nightly {
 }
 
 function show_build_menu {
+    install_deps
     ensure_rustup_nightly
     detect_deps
-    if (!$HAS_HARD_REQS) {
-        install_deps
-        ensure_rustup_nightly
-        detect_deps
-    }
 
     foreach ($i in 'cargo', 'ffmpeg', 'clang', 'pkg-config', 'ninja', 'meson', 'cmake', 'sh', 'make') {
         if (!(find_bin $i)) {
             Write-Host "Missing from PATH: ${i}"
-            Write-Host "You should restart your terminal to update PATH"
             exit 1
         }
     }
@@ -289,6 +389,9 @@ function cleanup_existing {
         if ((Read-Host) -match '^[Yy]$') {
             $incomplete += $successful
             $successful = @()
+            $script:UPDATE = $true
+            install_deps
+            rustup toolchain install nightly --no-self-update --profile minimal --component rust-src
         }
     }
 
@@ -463,9 +566,12 @@ function build_vship {
     $flags = '-std=c++17', '-DNDEBUG', '-O3', '-I', 'include', '-DVSHIP_VERSION_MAJOR=5', '-DVSHIP_VERSION_MINOR=1', '-DVSHIP_VERSION_MINORMINOR=0'
 
     if (${env:HW} -eq 'cuda') {
-        # nvcc takes no host compiler but cl on win & cl needs its env
-        $vcvars = "$(vs_path)\VC\Auxiliary\Build\vcvars64.bat"
-        cmd /c "`"${vcvars}`" && nvcc -x cu src/VshipLib.cpp -allow-unsupported-compiler ${flags} -arch=native --use_fast_math --extra-device-vectorization -Xcompiler /MT -lib -o libvship.a" >> "${logfile}" 2>&1
+        # nvcc takes cl only on win; cl on PATH & VSCMD_VER set, it runs no vcvars
+        $env:VSCMD_VER = Get-Content "${OPT}/msvc/.version"
+        $env:PATH = "${env:VCToolsInstallDir}bin\Hostx64\x64;${env:PATH}"
+        # nvcc tells a visual studio by this file above cl; none: "Host compiler targets unsupported OS"
+        $null = New-Item -Force "${OPT}/msvc/VC/Auxiliary/Build/vcvarsall.bat"
+        nvcc -x cu src/VshipLib.cpp -allow-unsupported-compiler @flags -arch=native --use_fast_math --extra-device-vectorization -Xcompiler /MT -lib -o libvship.a >> "${logfile}" 2>&1
     } else {
         $host_flags = -split ${env:CXXFLAGS}.Replace('-flto=full', '-flto=thin')
         $vk_flags = '-Wno-ignored-attributes', '-Wno-unused-variable', '-Wno-nullability-completeness', '-Wno-unused-private-field', '-I', "${env:VULKAN_SDK}/include"
@@ -869,7 +975,8 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
     $env:LLVM_PROFILE_FILE = "${pgo_dir}/%p.profraw"
     # ModeDecisionContext is alignof 32 from plain calloc 16B; ucrt has no aligned block free() takes
     # assumed alignment is capped instead; llvm-profdata by name; path has a space, sh -c merges
-    $svt_args = "asm=nasm", "static", "enable-lto", "${HAS_512}", "native", "jobs=${env:NUMBER_OF_PROCESSORS}", "release", "verbose", "log-quiet", "enable-pgo", "pgo-dir=${pgo_dir}"
+    # nasm.exe by its full name; svt's script tests -x dir/nasm (true in msys for nasm.exe) & hands cmake that path, no such file
+    $svt_args = "asm=nasm.exe", "static", "enable-lto", "${HAS_512}", "native", "jobs=${env:NUMBER_OF_PROCESSORS}", "release", "verbose", "log-quiet", "enable-pgo", "pgo-dir=${pgo_dir}"
     $svt_cmake = "-DCMAKE_C_FLAGS=${env:CFLAGS} -fmax-type-align=16", "-DLLVM_PROFDATA=llvm-profdata"
     # instrumented build goes to pgo; Bin/Release holds the final lib
     loginf b "SVT-AV1 PGO generate"
@@ -1404,7 +1511,7 @@ function setup_toolchain {
     # cmake defaults to msbuild & dll crt; sdk rc is not on PATH, llvm's is
     $env:CMAKE_GENERATOR = 'Ninja'
     $env:CMAKE_TOOLCHAIN_FILE = "${BUILD_DIR}/xav.cmake"
-    'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)', 'set(CMAKE_RC_COMPILER llvm-rc)' > "${env:CMAKE_TOOLCHAIN_FILE}"
+    'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)', 'set(CMAKE_RC_COMPILER llvm-rc)', 'set(CMAKE_CXX_SCAN_FOR_MODULES OFF)' > "${env:CMAKE_TOOLCHAIN_FILE}"
 
     write_isa_header
 }
@@ -1529,6 +1636,7 @@ function main {
     )
 
     if ($preset) {
+        install_deps
         ensure_rustup_nightly
         detect_deps
     } else {
@@ -1645,6 +1753,8 @@ function main {
 
     $script:logfile = "${TMP}/build_cargo_${env:XAV_PID}.log"
 
+    # build scripts are dll crt; vcruntime140.dll comes with vs studio, not windows
+    $env:PATH += ";${env:VCToolsInstallDir}bin\Hostx64\x64"
     cargo build --release @cargo_features > "${logfile}" 2>&1
 
     Remove-Item "${logfile}"

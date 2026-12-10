@@ -1029,6 +1029,7 @@ build_vvenc() {
         -DCMAKE_CXX_COMPILER="${CXX}" \
         -DCMAKE_C_FLAGS="${CFLAGS}" \
         -DCMAKE_CXX_FLAGS="${CXXFLAGS}" \
+        -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
         -DBUILD_SHARED_LIBS=OFF \
         -DVVENC_ENABLE_WERROR=OFF \
         -DVVENC_ENABLE_INSTALL=OFF \
@@ -1359,6 +1360,7 @@ build_vvdec() {
         -DCMAKE_CXX_COMPILER="${CXX}" \
         -DCMAKE_C_FLAGS="${CFLAGS}" \
         -DCMAKE_CXX_FLAGS="${CXXFLAGS}" \
+        -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
         -DBUILD_SHARED_LIBS=OFF \
         -DVVDEC_LIBRARY_ONLY=ON \
         -DVVDEC_ENABLE_WERROR=OFF \
