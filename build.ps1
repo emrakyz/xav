@@ -1772,7 +1772,7 @@ function main {
     $dirs = @([Environment]::GetEnvironmentVariable('PATH', 'User') -split ';' | Where-Object { $_ })
     if ($dirs -notcontains $bin) {
         [Environment]::SetEnvironmentVariable('PATH', ($dirs + $bin) -join ';', 'User')
-        loginf g "Added to PATH: ${bin}; open a new powershell to call xav natively with xav.exe -h"
+        loginf g "Added to PATH: ${bin}; open a new powershell to call xav natively with xav -h"
     }
 }
 
