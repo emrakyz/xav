@@ -7,6 +7,9 @@
 
 set -Eeuo pipefail
 
+# one locale for every tool
+export LC_ALL=C.UTF-8
+
 has_nvidia() { grep -qx 0x10de /sys/bus/pci/devices/*/vendor 2> /dev/null; }
 # cards before turing; id below 1E00
 old_nvidia() { grep -qE '^pci:v000010DEd0000(0[0-9A-F]|1[0-9A-D])[0-9A-F]{2}sv.*bc03' /sys/bus/pci/devices/*/modalias 2> /dev/null; }
@@ -397,6 +400,7 @@ build_vulkan() {
 
     cmake -S "${BUILD_DIR}/vulkan/Vulkan-Headers" -B "${BUILD_DIR}/vulkan/Vulkan-Headers/build" \
         -G Ninja \
+        -DVULKAN_HEADERS_ENABLE_MODULE=OFF \
         -DCMAKE_INSTALL_PREFIX="${install_dir}" >> "${logfile}" 2>&1
     ninja -C "${BUILD_DIR}/vulkan/Vulkan-Headers/build" install >> "${logfile}" 2>&1
 

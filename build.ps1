@@ -163,6 +163,8 @@ $env:VCINSTALLDIR = $env:VCToolsInstallDir = "${OPT}/msvc/".Replace('/', '\')
 $env:INCLUDE = "${OPT}/msvc/include;${OPT}/winsdk/include/ucrt;${OPT}/winsdk/include/um;${OPT}/winsdk/include/shared;${OPT}/winsdk/include/winrt;${OPT}/winsdk/include/cppwinrt".Replace('/', '\')
 $env:LIB = "${OPT}/msvc/lib/x64;${OPT}/winsdk/lib/ucrt/x64;${OPT}/winsdk/lib/um/x64".Replace('/', '\')
 $env:EXTERNAL_INCLUDE = $env:CL = $env:_CL_ = $env:LINK = $env:_LINK_ = $null
+# one locale for sed, sh & perl
+$env:LC_ALL = 'C.UTF-8'
 
 # git & pwsh are what the machine must have; git brings msys (sh, sed, grep, perl)
 if (!(Get-Command git -ErrorAction Ignore)) {
@@ -515,6 +517,7 @@ function build_vulkan {
 
     cmake -S "${BUILD_DIR}/vulkan/Vulkan-Headers" -B "${BUILD_DIR}/vulkan/Vulkan-Headers/build" `
         -G Ninja `
+        -DVULKAN_HEADERS_ENABLE_MODULE=OFF `
         "-DCMAKE_INSTALL_PREFIX=${install_dir}" >> "${logfile}" 2>&1
     ninja -C "${BUILD_DIR}/vulkan/Vulkan-Headers/build" install >> "${logfile}" 2>&1
 
