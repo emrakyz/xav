@@ -300,7 +300,53 @@ fn check_x264_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         .ok_or_else(|| "x264 public struct layout changed: update src/x264.rs".into())
 }
 
-#[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
+#[cfg(feature = "avm")]
+const AVM_LAYOUT: &str = r#"#include <stddef.h>
+#include "avm/avm_encoder.h"
+#include "avm/avmcx.h"
+_Static_assert(sizeof(avm_codec_enc_cfg_t)==CFG_SIZE,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,g_limit)==20,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,g_timebase)==40,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,g_lag_in_frames)==56,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,rc_end_usage)==OFF_END_USAGE,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,kf_mode)==OFF_KF_MODE,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,enable_tcq)==OFF_TCQ,"");
+_Static_assert(offsetof(avm_codec_enc_cfg_t,enable_lcr)==OFF_TCQ+4,"");
+_Static_assert(AVM_Q==3,"");
+_Static_assert(AVM_KF_DISABLED==0,"");
+_Static_assert(AV2E_SET_COLOR_PRIMARIES==45,"");
+_Static_assert(AV2E_SET_TRANSFER_CHARACTERISTICS==46,"");
+_Static_assert(AV2E_SET_MATRIX_COEFFICIENTS==47,"");
+_Static_assert(AV2E_SET_CHROMA_SAMPLE_POSITION==48,"");
+_Static_assert(AV2E_SET_COLOR_RANGE==52,"");
+"#;
+
+#[cfg(feature = "avm")]
+fn check_avm_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    println!("cargo:rerun-if-changed={dir}/avm/avm_encoder.h");
+    println!("cargo:rerun-if-changed={dir}/avm/avmcx.h");
+    println!("cargo:rerun-if-changed=src/avm.rs");
+    let mut src = AVM_LAYOUT.to_owned();
+    for (k, key) in [
+        ("CFG_SIZE", "pub const AVM_CFG_SIZE: usize ="),
+        ("OFF_END_USAGE", "const AVM_OFF_END_USAGE: usize ="),
+        ("OFF_KF_MODE", "const AVM_OFF_KF_MODE: usize ="),
+        ("OFF_TCQ", "const AVM_OFF_TCQ: usize ="),
+    ] {
+        let v = field("src/avm.rs", key).ok_or_else(|| format!("src/avm.rs: {k} not found"))?;
+        src = src.replace(k, v.trim_end_matches(';'));
+    }
+    Command::new("clang")
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(format!("-I{dir}"))
+        .arg(&src_file("avm_layout.c", &src)?)
+        .status()
+        .is_ok_and(|s| s.success())
+        .then_some(())
+        .ok_or_else(|| "avm public struct layout changed: update src/avm.rs".into())
+}
+
+#[cfg(any(feature = "avm", feature = "vvenc", feature = "x264", feature = "x265"))]
 fn src_file(name: &str, src: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     let probe = format!("{}/{name}", env::var("OUT_DIR")?);
     fs::write(&probe, src)?;
@@ -357,6 +403,7 @@ fn stamp_versions(home: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
             .map(|v| v.trim_start_matches('v').to_owned()),
             &avm,
         );
+        check_avm_layout(&avm)?;
     }
 
     #[cfg(feature = "vvenc")]

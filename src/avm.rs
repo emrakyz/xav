@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::{
     ffi::{c_char, c_void},
     hint::cold_path,
-    mem::{MaybeUninit, size_of},
+    mem::{MaybeUninit, offset_of, size_of},
     ptr::copy_nonoverlapping,
     slice::from_raw_parts,
     str::from_utf8_unchecked,
@@ -51,10 +51,8 @@ struct CfgOptions {
     superblock_size: u32,
     max_partition_size: u32,
     min_partition_size: u32,
-    enable_rect_partitions: u32,
     enable_uneven_4way_partitions: u32,
     disable_ml_partition_speed_features: u32,
-    erp_pruning_level: u32,
     use_ml_erp_pruning: u32,
     enable_ext_partitions: u32,
     enable_tx_partition: u32,
@@ -67,6 +65,7 @@ struct CfgOptions {
     enable_tip_refinemv: u32,
     enable_mv_traj: u32,
     enable_high_motion: u32,
+    enable_opfl_mv_search: u32,
     enable_bawp: u32,
     enable_cwp: u32,
     enable_imp_msk_bld: u32,
@@ -153,6 +152,7 @@ struct CfgOptions {
     scan_type_info_present_flag: u32,
     enable_mfh_obu_signaling: u32,
     operating_points_count: i32,
+    enable_low_complexity_decode: u32,
 }
 
 #[repr(C)]
@@ -176,7 +176,9 @@ pub struct AvmCodecEncCfg {
     pub rc_resize_mode: u32,
     pub rc_resize_denominator: u32,
     pub rc_resize_kf_denominator: u32,
+    rc_resize_aniso_allowed: u32,
     pub rc_end_usage: i32,
+    rc_twopass_stats_in: AvmFixedBuf,
     rc_firstpass_mb_stats_in: AvmFixedBuf,
     pub rc_target_bitrate: u32,
     pub rc_min_quantizer: i32,
@@ -186,6 +188,7 @@ pub struct AvmCodecEncCfg {
     pub rc_buf_sz: u32,
     pub rc_buf_initial_sz: u32,
     pub rc_buf_optimal_sz: u32,
+    rc_2pass_vbr_bias_pct: u32,
     pub rc_2pass_vbr_minsection_pct: u32,
     pub rc_2pass_vbr_maxsection_pct: u32,
     pub fwd_kf_enabled: i32,
@@ -328,7 +331,26 @@ unsafe extern "C" {
     pub fn avm_codec_destroy(ctx: *mut AvmCodecCtx) -> i32;
 }
 
-pub const AVM_CFG_SIZE: usize = size_of::<AvmCodecEncCfg>();
+// avm adds & removes members with no abi bump; build.rs holds these against its headers
+pub const AVM_CFG_SIZE: usize = 1216;
+const AVM_OFF_END_USAGE: usize = 80;
+const AVM_OFF_KF_MODE: usize = 168;
+const AVM_OFF_TCQ: usize = 204;
+const _: () = {
+    assert!(size_of::<AvmCodecEncCfg>() == AVM_CFG_SIZE, "avm cfg");
+    assert!(
+        offset_of!(AvmCodecEncCfg, rc_end_usage) == AVM_OFF_END_USAGE,
+        "avm rc_end_usage"
+    );
+    assert!(
+        offset_of!(AvmCodecEncCfg, kf_mode) == AVM_OFF_KF_MODE,
+        "avm kf_mode"
+    );
+    assert!(
+        offset_of!(AvmCodecEncCfg, enable_tcq) == AVM_OFF_TCQ,
+        "avm enable_tcq"
+    );
+};
 pub const AVM_CTRL_CNT: usize = 5;
 pub const AVM_TMPL_HDR: usize = AVM_CFG_SIZE + size_of::<AvmTmpl>();
 
@@ -418,7 +440,7 @@ pub fn avm_split(c: &mut AvmCodecEncCfg, params: &str, opts: &mut Vec<u8>) {
 }
 
 pub fn avm_init(conf: &AvmCodecEncCfg, ec: *mut AvmCodecCtx) {
-    // version pins the layout of public structs; avm bumps it for any added, (re)moved fields
+    // version is meant to pin the layout of public structs; build.rs checks what xav touches
     let ret =
         unsafe { avm_codec_enc_init_ver(ec, avm_codec_av2_cx(), conf, 0, AVM_ENCODER_ABI_VERSION) };
     if ret != AVM_CODEC_OK {
