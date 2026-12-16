@@ -53,7 +53,7 @@ install_deps() {
 
 BUILD_DIR="${HOME}/.local/src"
 mkdir -p "${BUILD_DIR}"
-XAV_DIR="$(pwd)"
+XAV_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
 export PATH="${BUILD_DIR}/cuda/bin:${PATH}"
 
 R='\e[1;91m' B='\e[1;94m' P='\e[1;95m' Y='\e[1;93m'

@@ -151,7 +151,7 @@ function install_deps {
 $BUILD_DIR = "${HOME}/.local/src".Replace('\', '/')
 $OPT = "${HOME}/.local/opt".Replace('\', '/')
 $null = New-Item -ItemType Directory -Force "${BUILD_DIR}", "${OPT}"
-$XAV_DIR = "${PWD}".Replace('\', '/')
+$XAV_DIR = (Split-Path $PSScriptRoot).Replace('\', '/')
 $TMP = "${env:TEMP}".Replace('\', '/')
 # "$$" a build func is other process; logs of run carry id of first
 if (!$job) { $env:XAV_PID = $PID }
