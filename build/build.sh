@@ -465,7 +465,7 @@ build_vship() {
     local logfile="/tmp/build_vship_$$.log"
     : > "${logfile}"
 
-    cp -f "${XAV_DIR}/vship.mk" "${BUILD_DIR}/Vship/xav.mk"
+    cp -f "${XAV_DIR}/build/vship.mk" "${BUILD_DIR}/Vship/xav.mk"
 
     make -C "${BUILD_DIR}/Vship" -f xav.mk "build${HW}" >> "${logfile}" 2>&1
 

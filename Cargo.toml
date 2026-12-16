@@ -3,6 +3,7 @@ name = "xav"
 version = "0.1.0"
 authors = ["Emre Akyüz emreakyuz_2@hotmail.com"]
 edition = "2024"
+build = "build/build.rs"
 description = "Fastest, Extremist Encoding & Target Quality"
 repository = "https://github.com/emrakyz/xav"
 license = "MIT NON-AI"

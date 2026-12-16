@@ -21,10 +21,10 @@
 
 ## Linux (better)
 ```
-./build.sh
+build/build.sh
 ```
 
 ## Windows [INFO](https://github.com/emrakyz/xav/issues/32#issuecomment-7566157829)
 ```
-.\build.ps1
+build\build.ps1
 ```

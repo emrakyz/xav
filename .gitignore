@@ -7,11 +7,8 @@
 !/test_files/
 !.rustfmt.toml
 !.asm-lsp.toml
-!build.rs
-!build.sh
-!build.ps1
+!/build/
 !Cargo.toml
 !LICENSE
 !README.md
-!vship.mk
 !.gitignore
