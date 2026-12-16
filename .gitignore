@@ -4,7 +4,6 @@
 !/asm/
 !/.cargo/
 /.cargo/config.toml
-!/test_files/
 !.rustfmt.toml
 !.asm-lsp.toml
 !/build/
