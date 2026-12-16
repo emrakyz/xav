@@ -6,7 +6,7 @@ edition = "2024"
 build = "build/build.rs"
 description = "Fastest, Extremist Encoding & Target Quality"
 repository = "https://github.com/emrakyz/xav"
-license = "MIT NON-AI"
+license = "MIT"
 keywords = ["av1", "av2", "vvc", "cvvdp", "video", "multimedia", "encoding", "quality", "chunking"]
 categories = ["multimedia::video", "command-line-utilities"]
 
@@ -22,14 +22,6 @@ svt-essential = []
 
 [build-dependencies]
 nasm-rs = { version = "0.3.2", features = ["parallel"] }
-
-[profile.release]
-opt-level = 3
-codegen-units = 1
-strip = "symbols"
-debug = 0
-panic = "abort"
-lto = "fat"
 
 [lints.rust]
 warnings = "deny"
@@ -53,7 +45,7 @@ cast_ptr_alignment = "allow"
 inline_always = "allow"
 too_many_lines = "allow"
 
-# RESTRICTION LINTS can not be enabled as a group
+# RESTRICTION LINTS cant be enabled fully
 unwrap_used = "deny"
 expect_used = "deny"
 unwrap_in_result = "deny"
