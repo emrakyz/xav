@@ -56,7 +56,7 @@
   {G} {W}Only {B}yuv420p {W}({B}8bit{W}) or {B}yuv420p10le {W}({B}10bit{W}) input
   {R} {W}No RGB/YUV444/YUV422 or {B}12bit {W}input (pre-convert if needed)
   {C} {W}Only encodes {B}yuv420p10le {W}& full high bit depth mode decisions
-  {G} {W}Converts {B}8bit {W} to {B}10bit
+  {G} {W}Converts {B}8bit {W}to {B}10bit
 
 
 {P}▌ {C}1.2  {Y}Why?
@@ -68,7 +68,7 @@
   {P} {W}Less artifacts <-> increased precision
   {P} {B}yuv420p10le {W}({B}10bit{W}): supported by all hardware decoders
   {P} {W}Motion estimate, transform & rate control work better
-  {P} {W}Better to micro-optimized; internales fixed to {B}10bit
+  {P} {W}Easier to micro-optimize; internals fixed to {B}10bit
   {P} {B}8b {W}accumulates rounding error with transform round trips
   {P} {W}Banding is unavoidable on gradients (sky, fade, shadow), with 8b
   {P} {W}HDR always needs {B}10bit
@@ -86,7 +86,7 @@
   {C}"10bit = bigger file"
     {P}󰘍 {R}NO{W}, smaller at same perceptual quality
   {C}"10bit encodes slower"
-    {P}󰘍 {R}NO{W}, speed can always be determined by encoder config
+    {P}󰘍 {R}NO{W}, speed is always set by encoder config
   {C}"10bit decodes slower"
     {P}󰘍 {R}NO{W}, tiles, presets, fast-decode, etc can speed-up decode
   {C}"Hardware AV1 decoder doesn't support 10bit"
@@ -103,7 +103,7 @@
   {P} {W}Analyzes input/output container, frame/pixel & bitstream info
   {P} {W}Manual flags can induce {R}silent mistakes{W}: Reads absolute truth
   {P} {W}User doesn't have to know anything
-  {P} {W}Info is used to decode, manage RAM, pixel process, encode & mux:
+  {P} {W}Info used to decode, manage RAM, pixel process, encode & mux:
       {C} {W}Sample aspect ratio ({B}1:1{W})
       {C} {W}Display aspect ratio ({B}16:9{W})
       {C} {W}Input bit-depth ({B}8bit{W}/{B}10bit{W})
@@ -131,7 +131,7 @@
   {P} {C}Full high-bit-depth mode decisions: {G}Forced ON
   {P} {C}Framerate: {B}CFR {W}(Constant Frame Rate)
   {P} {C}Rate Control: {B}CRF {W}(Constant Rate Factor); {B}bitrate{W} modes worse for XAV
-  {P} {C}Passes: {W}1-pass: 2-pass is used for {B}bitrate{W} modes
+  {P} {C}Passes: {W}1-pass: 2-pass is for {B}bitrate{W} modes
   {P} {C}Open/Closed-GOP: {W}Every scene/chunk self-contained; they don't affect each other
   {P} {C}Keyint/intra-refresh: {W}Infinite = scene detect inserts keyframes
     {W}All chunks/scenes have single keyframe (I-frame); rest inter-frames
@@ -148,10 +148,10 @@
       {C} {W}Invalidates references to prev frames (self-contained chunks)
       {C} {W}Prevents error propagation / reference errors from prev frames
       {C} {B}IDR {W}is encoded as still-image independently; all other frames in same
-      {W}scene/chunk/GOP will use it as reference for encode & decode side
+      {W}scene/chunk/GOP use it as reference for encode & decode side
       {C} {B}IDR {W}provides perfect, fast seek
-      {C} {W}If vid gets corrupted; glitches. Std frames rely on prev frames, glitch will carry forward
-        {B}IDR {W}stops this. Decoder hits {B}IDR{W}; image is refreshed
+      {C} {W}If vid gets corrupted; glitches. Std frames rely on prev frames, glitch carries forward
+        {B}IDR {W}stops this. Decoder hits {B}IDR{W}; image refreshed
   {P} {C}Self contained chunks:
       {C} {B}IDR {W}forbids looking back, XAV can safely slice vid into chunks at scene boundaries
         {W}Each chunk is {G}100% independent{W}: XAV encodes chunks in parallel using "Workers"
@@ -161,7 +161,7 @@
 {P}▌ {C}1.6  {Y}Init & Resume
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  {P} {W}XAV will hash input & create tmp dir with dot & hash
+  {P} {W}XAV hashes input & creates tmp dir with dot & hash
     {W}E.g: {B}.53a4f94 {W}placed next to input vid
   {P} {W}Tmp dir linked with full input path so XAV can associate
   {P} {W}Scene file (if {C}-s {W}param not used) name derived from input:
@@ -172,7 +172,7 @@
   {P} {W}Inside tmp dir:
       {C} {B}encode {W}dir: Per-chunk encoded bitstreams ({B}.obu{W}/{B}.264{W}/{B}.265{W}/{B}.266 {W}files)
       {C} {B}cmd.txt{W}: Saves your cmd inside & if you need to stop/continue on same vid
-        {W}no need to remember prev cmd. Will always use same cmd
+        {W}no need to remember prev cmd. Always uses same cmd
         {W}until either encode finished successfully or tmp dir deleted
       {C} {B}done.txt{W}: Amounts of finished chunks, total chunks, per-chunk bitrate
       {C} {B}chunks.json {W}(for TQ mode): Chunk IDs, TQ trial bitrates; CRFs for trials,
@@ -188,11 +188,11 @@
   {P} {W}Existing {B}_scd.txt {W}reused; scene detect does not re-run
   {P} {W}Hash binds folder to content: Input file changes -> hash changes {P} {W}fresh tmp folder
     {W}never resumes against wrong source
-  {P} {W}If you change path of vid or rename input; all will be invalidated
+  {P} {W}Changing vid path or renaming input invalidates all
   {P} {W}On completion per-chunk bitstreams (+ encoded/source audio + subs/chapters from input) are
     {W}concatenated in order & muxed into output mkv
-  {P} {W}If run is unfinished & user tries to resume; prev cmd is used as is
-    {W}Even if you change your new command; old one will be used: {G}xav i.mkv {W}is enough
+  {P} {W}If run is unfinished & user tries to resume; prev cmd used as is
+    {W}Even if you change your new command; old one used: {G}xav i.mkv {W}is enough
   {P} {W}{B}.hash {W}temp folder is removed once mux succeeds; persists only on failure/interrupt
     {W}its presence = unfinished
 
@@ -202,11 +202,11 @@
 
   {P} {W}Detects crop (consistent dark pixels: letter/pillar-boxing)
   {P} {W}Makes scene-detect, memory flow, filter, process, encode faster & raises efficiency
-  {P} {W}Is instant & robust
+  {P} {W}Instant & robust
   {P} {C}Content-safe: {W}One bright frame's one side exposing true edge overrides
     {W}every dark frame/sides; sampling spread catches that
-  {P} {C}Variance tolerance:{W} Analog & mosquito noise, not-quite-black bars are absorbed
-  {P} {W}Bar size varies: safest (least) crop is chosen so widest content anywhere is preserved
+  {P} {C}Variance tolerance:{W} Analog & mosquito noise, not-quite-black bars absorbed
+  {P} {W}Bar size varies: safest (least) crop chosen so widest content anywhere preserved
   {P} {C}Skips intro/outro: {W}Channel branding, fade-ins, & all-black credit frames
   {P} {W}Post-crop width/height remain legal; nothing downstream has to re-pad
   {P} {W}Safety:
@@ -221,7 +221,7 @@
 {P}    ┃ {P}[ {R}skipped  {B}3000 6000 9000 12000 15000 18000 21000 24000 27000 30000 33000 36000 39000  {R}skipped {P}]                     {P}┃
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
-  {P} {W}Single lowest-detected crop out of {B}4 {W}sides & all frames is selected for safety
+  {P} {W}Single lowest-detected crop out of {B}4 {W}sides & all frames selected for safety
   {P} {W}Odd result reduced by 1 ({B}YUV 4:2:0 {W}constraint). Reducing keeps a row of pixels which has content
 
 
@@ -253,7 +253,7 @@
   {P} {W}Detailed & complex scene detection with rules:
       {C} {W}Detects based on encode heuristics (not human understanding)
       {C} {C}Min allowed length {W}= {B}1{W}: Allows refreshing references when needed
-      {C} {C}Max allowed length {W}= {B}300 {W}frames ({B}12.5 seconds {W}for {B}23.976 FPS {W}and {B}5-sec {W}for {B}60 FPS{W})
+      {C} {C}Max allowed length {W}= {B}300 {W}frames ({B}12.5s {W}for {B}23.976 FPS {W}& {B}5s {W}for {B}60 FPS{W})
           {P}· {W}Over {B}300 {W}, encoders do not gain significant efficiency
           {P}· {W}Decoders have problems decoding {B}300+
           {P}· {W}Seeking harder with {B}300+
@@ -270,13 +270,13 @@
     {W}action (flashes, rapid intercuts) each get their own keyframe instead of being smeared into one GOP
   {P} {C}Cost model is decider. {W}Cut is placed when new intra frame is cheaper than continuing to predict
     {W}frame intra cost vs inter cost; not pixel-difference thresholds
-  {P} {W} Each chunk's Frame 0 (first frame) always a keyframe
+  {P} {W}Each chunk's Frame 0 (first frame) always a keyframe
   {P} {W}Fades/dissolves/crossfades caught by cost model
     {P} {C}SCD defines parallel work units. {W}Scene boundaries are chunk boundaries: this stage
     {W}sets what workers encode, not just where keyframes go
   {P} {C}Deterministic: {W}Same input {P} {W}identical scene file, every run/machine
   {P} {C}File is inspectable & editable: {W}0-indexed, one keyframe per line, last scene runs implicitly to EOF
-    {W}You can hand-tweak a boundary & re-run
+    {W}Hand-tweak a boundary & re-run
   {P} {W}It is a simple text file with keyframe locations each line:
 
 {P}    ╭━ {B}scenes.txt {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -303,14 +303,14 @@
           {P}· {W}Streamable/seekable while download
           {P}· {W}Per-frame, per-level {C}CRC32 {W}(corrupted frame detection)
           {P}· {W}Embedded metadata as muxer/encoder libs, encoding params, date, etc
-          {P}· {W}On CVVDP TQ encodes; target range & derived display model are embedded as tags
+          {P}· {W}On CVVDP TQ encodes; target range & derived display model embedded as tags
           {P}· {W}XAV stamps itself + versions = self-identifying files
           {P}· {W}All timing related information in-place (proper seeking, reverse-playback, etc)
-  {P} {W}Audio/subtitle streams are muxed in with language/title tags & default/forced flags
+  {P} {W}Audio/subtitle streams muxed in with language/title tags & default/forced flags
   {P} {W}Colorimetry written at container level; not just bitstream
   {P} {C}SAR/DAR {W}written so anamorphic content displays correctly without re-deriving from pixels
   {P} {C}Cues / SeekHead: {W}Explicit index so seeking is {B}O(1) {W}(constant time complexity), not a linear scan
-  {P} {C}Minimal overhead: {W}No wasted lacing/padding; container bloat is measured against bitstream
+  {P} {C}Minimal overhead: {W}No wasted lacing/padding; container bloat measured against bitstream
   {P} {W}Timestamps derived from parsed information & derived from how XAV encodes videos deterministically
     {W}Exact CFR timing, no rounding drift across a long file
   {P} {W}Final assembly produces same container bytes regardless of chunk encode order
@@ -342,9 +342,9 @@
     {W}re-indexed from any point even if Cues element is lost or truncated
   {P} {W}File carries unique segment identity; external tools can reference reliably across renames/moves
   {P} {B}webm {W}can be used as experimental minimal muxer:
-      {C} {W}Not fully compliant & is barely playable
+      {C} {W}Not fully compliant
       {C} {W}Can be handy for {B}<1MB {W}challenge
-      {C} {W}Will still work on Discord/Browsers/Apps but no advanced features
+      {C} {W}Still works on Discord/Browsers/Apps but no advanced features
   {P} {W}Future projection to allow more flexibility for muxing, exists (adding attachments, etc)
 
 
@@ -362,11 +362,11 @@
         {W}with pre-analysis (motion/picture/content analysis; multi-pass runs, etc)
       {C} {C}Boosting {W}(method similar to TQ aiming to improve consistency): most common zoning usecase
   {P} {W}Indicate varying params here. You don't have to re-state XAV & encoder defaults & params you already indicated
-  {P} {W}TQ writes a per-scene CRF into {B}chunks.json{W}; that is itself a zone map you can inspect, edit & re-feed
+  {P} {W}TQ writes a per-scene CRF into {B}chunks.json{W}; itself a zone map you can inspect, edit & re-feed
   {P} {W}Scene+params file is plain text to ship it next to source & anyone reproduces your exact zoned encode, bit-for-bit
   {P} {C}External workflows: {W}One tool writes cut scenes (E.g TransNetV2), a second analysis pass
     {W}annotates each line with params. XAV is agnostic to how it was produced
-  {P} {C}Deterministic regardless of worker order: {W}Zones are bound to frame ranges, not encode order;
+  {P} {C}Deterministic regardless of worker order: {W}Zones bound to frame ranges, not encode order;
     {W}parallel workers produce same result every run
 
 {P}    ╭━ {Y}Example {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━╮
@@ -392,19 +392,19 @@
   {P} {W}TQ defines a target {Y}RANGE {W}(not a single value):
       {C} {W}"I want every scene to be between {B}N-N {W}objective quality" (where {B}N {W}is a quality number/score)
       {C} {W}"It can be higher than THIS quality & lower than THAT quality" (you accept anything between)
-  {P} {W}Scenes are individually analyzed & improved until they are exactly in your target range
+  {P} {W}Scenes individually analyzed & improved until exactly in your target range
   {P} {W}Metrics used are {C}CVVDP {W}or {C}Butteraugli 5pNorm {W}or {C}SSIMULACRA2
   {P} {W}CRF search is not done naively. There are many intelligent mechanisms providing faster convergence,
-    {W}and many early exist capabilities
-  {P} {W}Scene is encoded {P} {W}then quality-tested {P} {W}If in range; {G}saved{W}, if not; gets re-encoded
+    {W}& many early exit capabilities
+  {P} {W}Scene encoded {P} {W}then quality-tested {P} {W}If in range; {G}saved{W}, if not; re-encoded
   {P} {W}This process continues until requested range is reached for that scene
   {P} {W}TQ encoding takes {B}2.0x {W}to {B}3.5x {W}total encoding time (depending on your config)
   {P} {W}Main usecases:
       {C} {C}Testing: {W}Compare params and/or encoders on certain scenes or full content by
         {W}normalizing on an objective quality level. Based on output bitrate; determine winners on that
         {W}quality range/target
-      {C} {C}Automation: {W}You don't have to know what CRF to use; system will pick correct one each scene
-      {C} {C}Normalizing/Consistency: {W}Plain CRF is naive. Every scene will have different quality
+      {C} {C}Automation: {W}You don't have to know what CRF to use; system picks correct one each scene
+      {C} {C}Normalizing/Consistency: {W}Plain CRF is naive. Every scene has different quality
         {W}creating inconsistencies. TQ improves consistency greatly
         {W}Internal encoder metrics are too simple, that no known encoder can create consistent/robust quality
         {W}throughout a whole movie without relying on external pipelines
@@ -421,9 +421,9 @@
   {P} {C}Provides reproducible quality. {W}Same source + same target = same result on any machine, by any operator
     {W}Quality becomes a documented number you can defend, reproduce months later, or hand to
     {W}someone else; instead of "trust me, it looked fine on my screen to my eyes"
-  {P} {W}Despite all; you should not "worship" TQ as ground truth; try to understand better
+  {P} {W}Despite all; don't "worship" TQ as ground truth; try to understand better
     {W}through experience & research to get better feel
-  {P} {W}Actual related params are explained later in {B}params
+  {P} {W}Related params explained later in {B}params
 
 
 
@@ -444,7 +444,7 @@
       {C} {W}Using {G}xav {W}in scripts; have less issues & more robust filename handling
   {P} {W}[Optional] output path: {G}xav i.mkv o.mkv
     {W}Not given -> name auto-derived from input: {B}i_xav.mkv
-  {P} {W}Default output is next to input, named {B}{input}_xav.mkv
+  {P} {W}Default output next to input, named {B}{input}_xav.mkv
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Example:                                                                                                             {P}┃
@@ -479,11 +479,11 @@
 
   {P} {W}Worker units (encoder instances) run in parallel
   {P} {W}Workers: Separate encoders running on input video chunks
-  {P} {W}BEST worker count is determined by {Y}MANY {W}variables:
+  {P} {W}BEST worker count depends on {Y}MANY {W}variables:
       {C} {C}Input resolution: {W}Can't run many workers on {B}8K {W}vids
         {W}A worker is extra RAM usage; will run out of memory
       {C} {C}System memory: {B}8GB {W}RAM can not run as many workers as {B}64G {W}RAM
-      {C} {C}Bit-depth: {W}Input vid being {B}8bit {W}or {B}10bit {W}affects buffered RAM usage (if ${G}-b {W}is used)
+      {C} {C}Bit-depth: {W}Input vid being {B}8bit {W}or {B}10bit {W}affects buffered RAM usage (if {G}-b {W}used)
         {W}XAV applies tricks to lower {B}10bit {W}RAM usage but still heavier than {B}8b
       {C} {C}Encoder params: {W}Some can increase memory usage due to internal buffers
       {C} {C}Encoder used: {W}Many encoders have threading models with penalties unlike SVT:
@@ -493,7 +493,7 @@
         {W}A lower ({B}3 to 8{W}) worker count is used with high internal parallelism. However, systems with
         {W}enough memory (or people encoding low resolution content) can experiment with high workers
         {W}Encoders can also create different buffers (avm/vvenc can use more RAM than others)
-      {C} {C}Input codec: {W}A complex HEVC file will require more RAM to decode compared to simple AVC
+      {C} {C}Input codec: {W}A complex HEVC file requires more RAM to decode than simple AVC
   {P} {W}Most important part of memory usage is determined by input frames. We have
     {W}2 different input types ({B}yuv420p {W}and {B}yuv420p10le{W}):
 
@@ -510,13 +510,13 @@
   {P} {W}If RAM is eliminated (running as many workers):
       {C} {W}More workers doesn't always mean more perf
       {C} {W}SVT-AV1; different combinations of {C}--worker{W}, {C}--buff {W}, and
-        {C}--lp {W}will be optimal on different systems depending on input content, resolution,
+        {C}--lp {W}are optimal on different systems depending on input content, resolution,
 	{W}bit-depth, cpu/gpu decode, memory speed, CPU used, params, and other variables
 	{W}Experimentation needed to find sweet spot
   {P} {W}Default value is {B}1 {W}to indicate: {G}"You should change this yourself"
-  {P} {W}If not changed, xav will use a single worker but still encode scene-by-scene similarly
+  {P} {W}If not changed, xav uses a single worker but still encodes scene-by-scene similarly
   {P} {W}All above info was given for educational purpose: No need to min-max every aspect
-    {W}Even starting with {B}2 {W}workers & using {C}--lp 4 {W}(or {B}5{W}) in encoder params will behave
+    {W}Even starting with {B}2 {W}workers & using {C}--lp 4 {W}(or {B}5{W}) in encoder params behaves
     {W}quite well. For H26*/AVM encoders, memory is more important (because more workers = better)
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -532,12 +532,12 @@
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   {P} {W}Useful when you have extra memory (sometimes trading with a worker might help too)
-  {P} {W}Lets decoder run ahead of encoders, pre-decoding next chunk into RAM; workers never stalls waiting on decode
+  {P} {W}Lets decoder run ahead of encoders, pre-decoding next chunk into RAM; workers never stall waiting on decode
   {P} {W}Additive on top of workers (will cause to keep one extra decoded chunk in memory)
   {P} {W}Default {C}-b 0 {W}enables a zero-copy path / less-compute path ONLY when:
       {C} {C}-b 0 {W}is used
-      {C} {W}Input video is {B}yuv420p10le {W}(with {B}8bit{W}, this is not possible; conversion needed)
-      {C} {W}TQ mode is not used (because we need another operation to reduce memory there)
+      {C} {W}Input video is {B}yuv420p10le {W}(with {B}8bit{W}, not possible; conversion needed)
+      {C} {W}TQ mode not used (as we need another operation to reduce memory there)
   {P} {W}Additional chunks require extra processing but can be beneficial for perf
   {P} {W}You need to test: Additional buffers may or may not help
   {P} {W}For some setups, waiting on decoder creates a significant dead waiting sequence. {C}-b {W}eliminates that
@@ -553,7 +553,7 @@
 
   {P} {W}Indicate encoder params next to encoder + XAV defaults
   {P} {W}Must be in quotes
-  {P} {W}Params are indicated with {C}-- {W}prefixes on SVT-AV1. Other encoders accept single dash {C}-key
+  {P} {W}Params use {C}-- {W}prefixes on SVT-AV1. Other encoders accept single dash {C}-key
   {P} {W}Every param is a {C}--key {Y}value {W}pair; no bare flags
     {W}Even on/off switches take an explicit value for SVT: {C}--enable-qm {Y}1
   {P} {W}Space-separated only; {C}--key={Y}value {W}/ {C}key={Y}value {W}/ {C}key:{Y}value {W}not supported
@@ -562,12 +562,12 @@
     {W}What XAV applies ensures proper chunked encoding behavior & high quality, high efficiency
     {W}Actual encoder coding tools; modifiable by user ({C}--tf-strength{W})
   {P} {W}Do not duplicate params already indicated by XAV (will error out) & params used as defaults on encoders
-  {P} {W}Params used are added in output container metadata; you may want
+  {P} {W}Params used added to output container metadata; you may want
     {W}to keep what's relevant (varying opts) on your end instead of duplication
-    {W}(Eg. {C}--enable-cdef 1 {W}already default; should not add)
+    {W}(Eg. {C}--enable-cdef 1 {W}already default; don't add)
   {P} {W}Novice users should only indicate {C}--preset {W}(param showing encode complexity/speed) here
     {W}and if TQ not used, indicate {C}--crf
-  {P} {W}Params are saved to {B}cmd.txt {W}in tmp folder; resume reuses exact params without retyping
+  {P} {W}Params saved to {B}cmd.txt {W}in tmp folder; resume reuses exact params without retyping
   {P} {W}If you use encoder forks such as svt-av1-Essential; you may not even need this
     {W}Both xav & -Essential modify defaults with tested tuned params
     {W}Reach for {C}-p {W}only to change preset/lp/crf or an expert knob you understand
@@ -587,7 +587,7 @@
   {P} {W}Created scenes file for zoning purposes to be re-used
   {P} {R}Rule: {W}every scene must be {B}1 to 300 {W}frames or XAV rejects
   {P} {W}File is 0-indexed (starts from first frame as frame 0)
-  {P} {W}Lines are auto-sorted by frame number. Order in file doesn't matter, you can append out of order
+  {P} {W}Lines auto-sorted by frame number. Order in file doesn't matter, can append out of order
   {P} {W}Non-numeric lines silently skipped. A line whose first token isn't a number is dropped,
     {W}blank lines won't break parsing
   {P} {W}If you did not use this param & if there is file named {B}{inputname}_scd.txt {W}, SCD skipped; file re-used
@@ -604,7 +604,7 @@
   {P} {W}Scene detect with XAV then exit
   {P} {W}Create scenes file & do nothing else
   {P} {W}Use it with {C}-s | --sc {W}param or alone
-  {P} {W}If used alone, scenes file will be named derived from input as explained above
+  {P} {W}If used alone, scenes file name derived from input as explained above
   {P} {W}Useful when:
       {C} {W}Use scenes list for external reasons
       {C} {W}Investigate scene cuts
@@ -619,7 +619,7 @@
   {P} {W}Cuts are stable across decode paths
 
 {R}╭━  {R}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{R}━━━━━━━━━━━━━━━━━╮
-{R}┃ {R}IMPORTANT: {W}Refuses to overwrite an existing scene file. If corresponding SCD file exist, it will exit                    {R}┃
+{R}┃ {R}IMPORTANT: {W}Refuses to overwrite an existing scene file. If corresponding SCD file exists, it exits                       {R}┃
 {R}┃ {W}To re-create, delete it first or use a different name with {C}-s                                                            {R}┃
 {R}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{R}━━━━━━━━━━━━━━━━━╯
 
@@ -631,9 +631,9 @@
   {P} {W}Valid when input files have codecs: {B}AVC (H.264){W}, {B}HEVC (H.265){W}, {B}VC-1{W}, {B}VP9 {W}& {B}AV1
   {P} {B}VC-1 {W}is only supported by Nvidia GPUs through CUDA. You need:
       {C} {W}Nvidia GPU
-      {C} {W}Build with TQ (because we link CUDA for TQ)
+      {C} {W}Build with TQ (as we link CUDA for TQ)
   {P} {W}However codec list is GPU + driver dependent (some won't support AV1 for example)
-  {P} {R}No CPU fallback. {W}If {C}--hwdec {W}is used & it fails, run errors out
+  {P} {R}No CPU fallback. {W}If {C}--hwdec {W}fails, run errors out
   {P} {W}HWDEC is preferable because GPU generally decodes much faster, especially when:
       {C} {W}Input is {B}VC-1 {W}(on CPU, it is single threaded due to format constraints)
       {C} {W}Input is a complex HEVC (many relatively modern GPUs decode HEVC quite efficiently)
@@ -656,17 +656,17 @@
       {C} {W}Implement an external script for mpv to quickly cut videos with keypresses
       {C} {W}Remove some parts from movie such as Intro / Outro / Credits / Intermissions
   {P} {W}You can include any number of segments
-  {P} {W}Will still respect same SCD. Exception: Your exact cutting points will be keyframes
+  {P} {W}Still respects same SCD. Exception: Your exact cutting points become keyframes
   {P} {W}Audio stream copy mode can not be used with this. We need to re-encode audio in order for this to work
-    {W}If you use this without {C}-a|--audio {W}; encoding will still work but you won't have any audio streams
+    {W}If you use this without {C}-a|--audio {W}; encoding still works but you won't have any audio streams
   {P} {W}Subtitles & chapters dropped because trim/splice desync timestamps (SRT syncing is considered)
   {P} {W}However with {C}-a|--audio {W}; audio is cut sample-accurately to match kept frames
-  {P} {W}Range endpoints are inclusive on both ends: {B}3000-39999 {W}keeps frames {B}3000 {W}and {B}39999
+  {P} {W}Range endpoints inclusive on both ends: {B}3000-39999 {W}keeps frames {B}3000 {W}and {B}39999
     {W}(internally end+1 becomes exclusive cut)
   {P} {W}End of the last segment can be left empty; it becomes input's last frame: {B}0- {W}or {B}100-299,1200-
-  {P} {W}Can be used & compatible with zoning, piping, target quality, resuming
-  {P} {W}Segments concatenate continuously. Kept ranges are spliced end-to-end with rebuilt timestamps
-    {W}There will be no gaps, no black, output plays as one piece
+  {P} {W}Compatible with zoning, piping, target quality, resuming
+  {P} {W}Segments concatenate continuously. Kept ranges spliced end-to-end with rebuilt timestamps
+    {W}No gaps, no black, output plays as one piece
 
 {R}╭━  {R}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{R}━━━━━━━━━━━━━━━━━╮
 {R}┃ {R}IMPORTANT: {W}Ranges should be ascending & non-overlapping. They are not sorted or deduplicated,                            {R}┃
@@ -695,10 +695,10 @@
           {P}· {W}OR your own bitrate
           {P}· {W}OR want to use stereo downmixing + loudness normalization where bitrate is AUTO
             {W}However norm allows more flexibility which will be explained later
-      {C} {C}Second segment {W}is audio streams you want to encode to OPUS (the others are REMOVED):
-          {P}· {W}If {G}all {W}is selected then all audio streams will be encoded to OPUS
+      {C} {C}Second segment {W}is audio streams you want to encode to OPUS (others REMOVED):
+          {P}· {W}If {G}all {W}selected, all audio streams encoded to OPUS
           {P}· {W}If a number is selected (check input audio numbers on mediainfo/ffprobe)
-            {W}numbered audio streams are encoded & others are discarded
+            {W}numbered audio streams encoded & others discarded
           {P}· {W}The IDs can be comma separated to encode more audios: {B}1,3,5
   {P} {W}Put these two segments in double quotes
   {P} {W}Auto bitrate calc is channel based. Results of formula used:
@@ -717,9 +717,9 @@
 {P}    ┃ {Y}Examples:                                                                                                            {P}┃
 {P}    ┃ {G}-a "auto all"  {P}# {B}Calc channel based bitrate (auto) & encode all audio streams (all)                                  {P}┃
 {P}    ┃ {G}-a "auto 1,5"  {P}# {B}Calc channel based bitrate (auto) & encode Streams 1 & 5 discarding others                          {P}┃
-{P}    ┃ {G}-a "96 3"      {P}# {B}Use 96kbs for bitrate value & encode Stream #3 & discard others                                     {P}┃
-{P}    ┃ {G}-a "norm all"  {P}# {B}Use 128kbs for bitrate (because stereo) & encode/normalize all audio streams                        {P}┃
-{P}    ┃ {G}-a "norm 1,2"  {P}# {B}Use 128kbs for bitrate & encode Audio Stream #1 & #2 & discard others                               {P}┃
+{P}    ┃ {G}-a "96 3"      {P}# {B}Use 96kbps bitrate & encode Stream #3 & discard others                                              {P}┃
+{P}    ┃ {G}-a "norm all"  {P}# {B}Use 128kbps bitrate (as stereo) & encode/normalize all audio streams                                {P}┃
+{P}    ┃ {G}-a "norm 1,2"  {P}# {B}Use 128kbps bitrate & encode Audio Stream #1 & #2 & discard others                                  {P}┃
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
   {Y}▍ How Do Stereo Downmixing & Loudness Normalization Work?
@@ -732,7 +732,7 @@
         {W}(no intermediate buffer or double rounding)
   {P} {W}There is also channel reordering that happens before all of these due to OPUS format
     {W}constraints (Vorbis layout)
-  {P} {W}Mono/Stereo sources are passed through untouched even if you use norm option
+  {P} {W}Mono/Stereo sources passed through untouched even with norm option
 
   {Y}▍ Then Loudness Normalization is Applied:
 
@@ -740,22 +740,22 @@
   {P} {W}Enabled via {C}norm {W}or {C}norm(I,TP,LRA[,BITRATE])
   {P} {W}Plain {C}norm {W}option uses defaults
   {P} {W}Three values are standard R128 triplet, plus Opus bitrate
-  {P} {C}Pass 1: {W}Track is downmixed to stereo first, then measured with EBU R128
+  {P} {C}Pass 1: {W}Track downmixed to stereo first, then measured with EBU R128
     {W}(integrated loudness + true-peak + loudness range). Normalizes what you'll actually hear,
     {W}not original surround
-  {P} {C}Pass 2: {W}One constant gain is computed & applied to every sample, then peaks are clamped
+  {P} {C}Pass 2: {W}One constant gain computed & applied to every sample, then peaks clamped
     {W}to true-peak ceiling
   {P} {C}Internal dynamics are preserved. {W}LRA is a coarse global pull down, not a compressor; and
     {W}true-peak stage is a brickwall clamp, not a lookahead limiter
 
   {Y}▍ Values & Their Defaults
 
-  {P} {C}I {W}(default is {B}-16.0{W}) {P}: {W}Target integrated (overall) loudness whole track is shifted to
+  {P} {C}I {W}(default {B}-16.0{W}) {P}: {W}Target integrated (overall) loudness whole track is shifted to
     {W}More negative = quieter. Uses {B}LUFS {W}unit
-  {P} {C}TP {W}(default is {B}-1.5{W}) {P}: {W}True-peak ceiling. Post-gain samples are clamped here; leaves headroom below {B}0 dBFS
+  {P} {C}TP {W}(default {B}-1.5{W}) {P}: {W}True-peak ceiling. Post-gain samples clamped here; leaves headroom below {B}0 dBFS
     {W}Uses {B}dBTP {W}unit
-  {P} {C}LRA {W}(default is {B}16.0{W}) {P}: {W}Loudness-range target. If source exceeds it, overall gain is pulled down toward it
-    {W}narrower sources are left alone. Uses {B}LU {W}unit
+  {P} {C}LRA {W}(default {B}16.0{W}) {P}: {W}Loudness-range target. If source exceeds it, overall gain pulled down toward it
+    {W}narrower sources left alone. Uses {B}LU {W}unit
   {P} {C}BITRATE {P}: {W}Output Opus bitrate for normalized stereo track. Uses {B}kb/s {W}unit
 
   {Y}▍ Why These Defaults
@@ -763,11 +763,11 @@
   {P} {C}I = -16 LUFS {P}: {W}Middle ground value used by Apple Music. Spotify/YouTube uses {B}-14
       {C} {W}Within Audio Engineering Society recommended range ({B}-16..-20{W})
   {P} {C}TP = −1.5 dBTP {P}: {W}Leaves {B}1.5 dB {W}of headroom for inter-sample overshoot & lossy-codec ringing
-    {W}Value is smallest value that could reliably prevented clipping in default scenario. Not randomly picked
+    {W}Smallest value reliably preventing clipping in default scenario. Not randomly picked
   {P} {C}LRA = 16 LU {P}: {W}Intentionally permissive. {B}16 {W}preserves natural film/music dynamics & only engages for pathologically
-    {W}wide sources. Goal: "don't squash too much". Otherwise it would feel too flat
+    {W}wide sources. Goal: "don't squash too much". Otherwise feels too flat
   {P} {C}BITRATE = 128 kbps {P}: {W}Perceptually transparent-grade Opus for stereo
-  {P} {C}Output always stereo: {W}Normalization runs on downmixed 2-channels & encodes stereo Opus, regardless of channel count
+  {P} {C}Output always stereo: {W}Normalization runs on downmixed 2-channels & encodes stereo Opus (>2ch sources)
   {P} {C}Higher level overview: {W}In summary Normalization helps with some of issues we can have:
       {C} {W}We can use much lower bitrates (instead of {B}330{W}, we can use {B}128 {W}or below)
       {C} {W}Opus already doesn't support some exotic channel types or audio features. However it is golden for stereo
@@ -797,9 +797,9 @@
   {P} {W}Value you use for key is a range; not a single number: {B}78-82
   {P} {W}Middle range {B}80 {W}becomes your target; however you accept any score
     {W}for each scene if they sit between {B}78 {W}and {B}82
-  {P} {W}You can use floating point numbers too; {B}9.0000-9.0001
+  {P} {W}Floating point numbers work too; {B}9.0000-9.0001
   {P} {W}Single param can activate one of {B}3 {W}available TQ Metrics. If your target is:
-      {C} {W}Below {B}8{W}; {C}Butteraugli 5p-Norm {W}is used as metric: lower score = better quality
+      {C} {W}Below {B}8{W}; {C}Butteraugli 5p-Norm {W}used as metric: lower score = better quality
       {C} {W}Between {B}8 {W}and {B}10{W}; {C}CVVDP {W}used; higher = better
       {C} {W}Above {B}10{W}, {C}SSIMULACRA2 {W}metric used; higher = better
   {P} {W}Reason behind this is to combine all of them under a single param in a simple way
@@ -808,11 +808,11 @@
       {C} {W}Below {B}10{W}, {C}SSIMULACRA2 {W}doesn't mean anything: Too low to be useful
       {C} {W}Above {B}8{W}; {C}Butter-5pn {W}doesn't mean anything: Too high to be useful
       {C} {C}CVVDP {W}only relevant between {B}8 {W}and {B}10 {W}(maybe even {B}9 {W}and {B}10{W})
-  {P} {C}SSIMULACRA2 {W}scores can have wider range because it internally uses scores from {B}-infinite {W}to {B}+100
-  {P} {W}For {C}Butteraugli {W}small score changes in fractional side will matter more than {C}SSIMU2
+  {P} {C}SSIMULACRA2 {W}scores can have wider range as it internally uses scores from {B}-infinite {W}to {B}+100
+  {P} {W}For {C}Butteraugli {W}small score changes in fractional side matter more than {C}SSIMU2
   {P} {W}For {C}CVVDP {W}it's even more granular. {B}9.50 {W}can look good while {B}9.48 {W}can look bad
     {W}(Example scores are completely random; don't put value on them)
-  {P} {C}CVVDP {W} will REQUIRE a display file that will be explained later
+  {P} {C}CVVDP {W}REQUIRES a display file (explained later)
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Examples:                                                                                                            {P}┃
@@ -833,7 +833,7 @@
     {W}For {B}p25{W}, worst {B}25th {W}percentile is found. That value & all values under that
     {W}will be averaged. Best {B}75% {W}of scores are eliminated/discarded from calculation
   {P} {W}Perc mode: To increase lowest possible quality in videos where you
-    {W}are extremely careful about quality drops even if they are very short-durat segments
+    {W}are extremely careful about quality drops even if they are very short segments
   {P} {W}Perc mode is less useful with {C}CVVDP {W}and requires knowledge & experience regarding
     {W}how metric works at lower level. CVVDP has internal weighted score management +
     {W}temporal feature modeling human vision for motion-specific changes. Using a percentage
@@ -863,7 +863,7 @@
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   {P} {W}Assess allowed CRF range for TQ
-  {P} {W}TQ search will never go below or above range if indicated
+  {P} {W}TQ search never goes below or above range if indicated
   {P} {W}Have zero experience? -> Use whole range in beginning:
       {C} {G}-f 0.00-70.00 {W}for SVT-AV1
       {C} {G}-f 0.00-51.00 {W}for X26*
@@ -878,7 +878,7 @@
   {P} {W}{C}-f {W}is global, not per-scene: Every scene searches same [min,max] but each converges to its own CRF
   {P} {W}If doing a scientific experiment; should always use widest CRF range possible
     {W}& set a very narrow target range with {C}-t{W}; so maximum precision is provided
-  {P} {W}Default value is {B}8-48
+  {P} {W}Default is {B}8-48
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Example: {G}-f 12-48  {P}# {B}Below CRF 12 & above CRF 48 will never be used                                                  {P}┃
@@ -894,7 +894,7 @@
   {P} {W}Depends on CPU/GPU/RAM/VRAM, content you encode, resolution & some other variables
   {P} {W}Default is {B}1 {W}(only single metric calculation instance)
   {P} {W}Is provided to separate encoding workers from metric workers
-  {P} {W}Very high values will almost never help; you should experiment with it
+  {P} {W}Very high values almost never help; experiment with it
   {P} {W}Each {C}-v {W}worker spins up its own GPU metric context plus its own probe decoder
     {W}So it scales two things at once: Concurrent GPU scoring & concurrent probe decoding
   {P} {C}-v {W}and {C}-w {W}are separate pools that form a feedback pipeline:
@@ -902,15 +902,15 @@
   {P} {W}They run concurrently, so tuning is balance, not "more is better"
   {P} {W}Separation exists so GPU keeps scoring while CPU keeps encoding
   {P} {W}All {C}-v {W}workers share one GPU device & every metric worker contends for same GPU and same VRAM pool
-  {P} {W}Per-worker VRAM scales with resolution (no issue for SSIMU2/Butter but CVVDP will use more VRAM)
+  {P} {W}Per-worker VRAM scales with resolution (no issue for SSIMU2/Butter but CVVDP uses more VRAM)
 
 
 {P}▌ {C}2.15  {C}-d {P}┃ {C}--display    {W}CVVDP display file
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  {P} {W}It is mandatory for CVVDP & ignored otherwise
+  {P} {W}Mandatory for CVVDP & ignored otherwise
   {P} {W}CVVDP is a very sophisticated video quality metric. It requires you to create a display file
-  {P} {W}So target scoring will be completely determined by features you indicate in that file
+  {P} {W}So target scoring is completely determined by features you indicate in that file
   {P} {W}Plain text; one {G}key {W}= {G}value {W}per line. Order is free & empty lines are skipped
   {P} {W}An example is below; it can not have in-line comments, I indicate them for educational purposes
   {P} {W}Show PATH of file through this parameter:
@@ -938,7 +938,7 @@
   {P} {W}Values don't do anything by themselves. Distance/Size only corresponds to a
     {W}single value which is Viewing Degree. On above example, it is {B}60 {W}degree
   {P} {W}So, if screen size is {B}15.6 {W}inches & distance is {B}0.30 {W}meters; you get same degree
-    {W} as the above extreme example
+    {W}as the above extreme example
     {W}A screen with {B}97 {W}inches doesn't mean anything without corresponding distance value
     {W}So, screen size alone = useless. It can be {B}6 {W}inches or {B}100 {W}while you get
     {W}same score; due to distance/resolution being different
@@ -968,31 +968,31 @@
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   {P} {R}ONLY {W}for TQ encoding
-  {P} {C}OPTIONAL: {W}If used, a separate set of "encoder" params will be used for TQ probes
+  {P} {C}OPTIONAL: {W}If used, a separate set of "encoder" params used for TQ probes
   {P} {W}Extremely easy to create a completely useless/unwanted encode with this
   {P} {W}If you don't COMPLETELY know & understand what you are doing, be extremely careful
   {P} {G}Potential benefits:
       {C} {W}Encode test probes faster by using a higher preset
       {C} {W}Disable some psychovisual features that affect metrics badly (such as film-grain, ac-bias, psy-rd)
-        {W}but you can keep them on your actual final encode
+        {W}but can keep them on your actual final encode
       {C} {W}Do various scientific experiments with proper reasoning
   {P} {R}Potential harms:
       {C} {W}Different presets have different CRF/Quality/Size relationship scales. You can not reliably probe with preset 7
         {W}and use preset 0 as your final encode
       {C} {W}Different presets can encode different scenes, very differently because presets have different coding tools
         {W}enabled/disabled & even same coding tools will have more/less exhaustion/complexity depending on preset
-        {W}Some scenes will require higher CRF than your alternative params; some will require lower CRF to reach target
+        {W}Some scenes require higher CRF than your alternative params; some require lower CRF to reach target
         {W}There is NO linear correlation which you can reliably calculate & apply offsets accordingly
       {C} {W}CRF scale will NEVER be same when you change even a SINGLE parameter; so CRF found by TQ search
-        {W}can produce unexpected results in end (that is why we do BD-Rate graphs instead of encoding with same CRF)
+        {W}can produce unexpected results in end (why we do BD-Rate graphs instead of encoding with same CRF)
       {C} {W}You can't rely on final direct-copy mechanism: When we find correct score/CRF relationship; already
         {W}encoded probe is directly written to disk. With this parameter; you need to re-encode your final probe again
-        {W}because your actual params are different than alt-parameters
+        {W}as your actual params differ from alt-parameters
   {P} {W}If you want to test your output encode externally later & you want to see EXACT SAME target you use
     {W}for TQ run; then you should not use this parameter. Because no matter how careful you are; actual metric score
-    {W}will be different on final target due to normal params & probe-params being different
-  {P} {W}If you understand & weighted benefits/harms yourself; then this is a POWERFUL parameter
-  {P} {W}Usage is exact same with {C}-p {P}┃ {C}--param
+    {W}differs on final target due to normal params & probe-params being different
+  {P} {W}If you understand & weighed benefits/harms yourself; this is a POWERFUL parameter
+  {P} {W}Usage same as {C}-p {P}┃ {C}--param
 
 
 {P}▌ {C}2.17  {P}┃ {C}--scale      {W}Downscale: {G}factor {W}or {G}height
@@ -1002,7 +1002,7 @@
   {P} {W}Integer up to {B}30 {W}factor; above {B}30 {W}considered as height (like 360p)
   {P} {C}Factor: {B}1.125-30{W}, {B}1/2/4/8 {W}denominator steps: {B}.125 .25 .375 .5 .625 .75 .875
     {W}Up to {B}3 {W}decimals: {G}1.125{W}, {G}1.875{W}, {G}3.75{W}
-  {P} {C}Height: {W}Integer {B}31-4320{W}; picks factor:
+  {P} {C}Height: {W}Integer {B}31-4320{W}; picks factor
   {P} {W}Works with pipe input & {C}--hwdec
   {P} {R}Rejected:
       {C} {W}Upscale or {B}1x
@@ -1014,7 +1014,7 @@
       {C} {W}Other colors except BT.709 (SDR) or BT.2020NCL (PQ)
       {C} {W}You should not worry because all the sane, proper, reasonable ratios are supported
 
-   {P} {W}Helper utilities called {B}`xav_tools` {W}will give you more information if needed
+   {P} {W}Helper utilities called {B}`xav_tools` {W}give more information if needed
      (all available downscale factors and more info)
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -1101,12 +1101,12 @@
 {P}┃ {C}--IntraPeriod {G}-1            {P}# {B}Keyframe insertion disabled                                                                {P}┃
 {P}┃ {C}--RefreshSec {G}0              {P}# {B}No internal refreshes other than keyframes                                                 {P}┃
 {P}┃ {C}--DecodingRefreshType {G}IDR   {P}# {B}We strictly use IDR keyframes                                                              {P}┃
-{P}┃ {C}--POC0IDR {G}1                 {P}# {B}First frame of each chunk will be IDR keyframe                                             {P}┃
+{P}┃ {C}--POC0IDR {G}1                 {P}# {B}First frame of each chunk is IDR keyframe                                                  {P}┃
 {P}┃ {C}--NumPasses {G}1               {P}# {B}Single-pass encoding                                                                       {P}┃
 {P}┃ {C}--Passes {G}1                  {P}# {B}Single-pass encoding                                                                       {P}┃
 {P}┃ {C}--Threads {G}1                 {P}# {B}Internal threading disabled; overridable but not recommended                               {P}┃
 {P}┃ {C}--Profile {G}main10            {P}# {B}Main profile with YUV420P10LE support                                                      {P}┃
-{P}┃ {C}--Tier {G}main                 {P}# {B}Main profile                                                                               {P}┃
+{P}┃ {C}--Tier {G}main                 {P}# {B}Main tier                                                                                  {P}┃
 {P}┃ {C}--MaxBitDepthConstraint {G}10  {P}# {B}10bit only                                                                                 {P}┃
 {P}┃ {C}--InternalBitDepth {G}10       {P}# {B}10bit internal precision only                                                              {P}┃
 {P}┃ {C}--OutputBitDepth {G}10         {P}# {B}10bit output only                                                                          {P}┃
@@ -1198,13 +1198,13 @@
 {P}┃   {Y}󰥼 4 󰥭   Pipe into XAV                                                                                                  {P}┃
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━╯
 
-  {P} {W}You can pipe any command that produces {B}YUV420P {W}({B}8bit{W}) or {B}YUV420P10LE {W}({B}10bit{W}) frames with a
+  {P} {W}Pipe any command that produces {B}YUV420P {W}({B}8bit{W}) or {B}YUV420P10LE {W}({B}10bit{W}) frames with a
     {B}Y4M {W}(yuv4mpegpipe) header
   {P} {W}Common Examples: {B}FFmpeg CLI {W}and {B}VapourSynth {W}({B}vspipe{W})
   {P} {W}Biggest use case is: Complex filtering scripts/chains WITHOUT lossless intermediate files
   {P} {W}Piping mode, especially with TQ encoding is very efficient for XAV compared to similar frameworks
-  {P} {W}You can not use pipe with {C}--hwdec {W}(because tool receives decoded frames already; there is no use)
-  {P} {W}You still need to indicate input video because XAV will analyze that for tons of information
+  {P} {W}Can't use pipe with {C}--hwdec {W}(because tool receives decoded frames already; there is no use)
+  {P} {W}Still indicate input video as XAV analyzes that for tons of information
     {W}and scene change detection is also based on original file
   {P} {W}Stop/Resume support is limited with a pipe. We can only skip encoding part; pipe needs to
     {W}send all frames again; if you need to resume
@@ -1214,7 +1214,7 @@
   {P} {W}However {G}RESUMING {C}VapourSynth {W}scripts is an exception:
       {C} {W}On Linux; pipe can be analyzed; & re-decoding, re-filtering can be eliminated & XAV can
         {W}jump to resume point immediately
-      {C} {W}On Windows/MAC, you need to create a workaround in your VapourSynth script as below:
+      {C} {W}On Windows, create a workaround in your VapourSynth script as below:
         {W}Let's say we need to continue from frame ID 40001, in your script:
 
 {P}    ╭━ {B}VapourSynth {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━╮
@@ -1223,7 +1223,7 @@
 {P}    ┃ {C}tail {W}= {C}clip{W}[{C}START_FRAME{W}:]                                                                                            {P}┃
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
-      {C} {W}And you will only filter tail. First 40000 frames will be plain-decoded
+      {C} {W}Only filter tail. First 40001 frames are plain-decoded
         {W}Closest "resume" workaround is this
   {P} {R}NEVER {W}pass {C}-s|--start {W}flag with vspipe however you can trim/splice and/or crop in your script:
       {C} {W}If you trim/splice in your script; add {C}-r|--range {W}to XAV command similarly so your progress
@@ -1234,8 +1234,8 @@
         {W}If it's cropped weirdly for some reason; XAV won't touch anything about crop
         {W}If it's just normally downscaled; XAV scales crop resolutions
   {P} {R}What you can not do:
-      {C} {C}Changing framerate: {W}In order to change framerate; you need to create a lossless intermediate
-        {W}Do not forget that VFR (variable frame rate) is not supported
+      {C} {C}Changing framerate: {W}Needs a lossless intermediate
+        {W}VFR (variable frame rate) is not supported
       {C} {C}Changing colors (like tonemapping): {W}Again, creating a lossless intermediate is needed
       {C} {C}Frame decimation
   {P} {G}What you can do:
@@ -1287,7 +1287,7 @@
   {P} {W}Every output pixel integrates equal-size footprint
   {P} {W}Footprint edges cutting input pixels get exact partial weights
   {P} {B}2x{W}: footprints align to pixel grid; {B}1.875x{W}: footprints straddle pixels; both exact
-  {P} {W}Quality depends on output resolution only, not on factor being integer. You don't have to integer-scale
+  {P} {W}Quality depends on output resolution only, not on factor being integer. No need to integer-scale
   {P} {W}Interpolating filters (bilinear/bicubic/Lanczos) point-sample fractional positions
     {W}Phase-dependent weights {P} {W}varying sharpness, beat patterns at fractional factors
   {P} {W}Area scaling integrates and never point-samples
