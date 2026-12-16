@@ -5,7 +5,6 @@
 !/.cargo/
 /.cargo/config.toml
 !.rustfmt.toml
-!.asm-lsp.toml
 !/build/
 !Cargo.toml
 !LICENSE
