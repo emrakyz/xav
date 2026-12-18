@@ -319,6 +319,7 @@ _Static_assert(AV2E_SET_TRANSFER_CHARACTERISTICS==46,"");
 _Static_assert(AV2E_SET_MATRIX_COEFFICIENTS==47,"");
 _Static_assert(AV2E_SET_CHROMA_SAMPLE_POSITION==48,"");
 _Static_assert(AV2E_SET_COLOR_RANGE==52,"");
+_Static_assert(AVME_SET_QP==25,"");
 "#;
 
 #[cfg(feature = "avm")]
@@ -346,7 +347,115 @@ fn check_avm_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         .ok_or_else(|| "avm public struct layout changed: update src/avm.rs".into())
 }
 
-#[cfg(any(feature = "avm", feature = "vvenc", feature = "x264", feature = "x265"))]
+#[cfg(feature = "svtav2")]
+const SVT2_LAYOUT: &str = r#"#include <stddef.h>
+#include "svt_av2_enc.h"
+_Static_assert(sizeof(SvtAv2EncConfiguration)==CFG_SIZE,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,intra_period_length)==4,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,source_width)==20,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,source_height)==24,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,frame_rate_numerator)==36,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,frame_rate_denominator)==40,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,encoder_bit_depth)==44,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,encoder_color_format)==48,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,profile)==52,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,color_primaries)==OFF_COLOR_PRIMARIES,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,transfer_characteristics)==OFF_COLOR_PRIMARIES+4,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,matrix_coefficients)==OFF_COLOR_PRIMARIES+8,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,color_range)==OFF_COLOR_PRIMARIES+12,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,mastering_display)==OFF_COLOR_PRIMARIES+16,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,content_light_level)==OFF_COLOR_PRIMARIES+40,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,chroma_sample_position)==OFF_COLOR_PRIMARIES+44,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,rate_control_mode)==OFF_COLOR_PRIMARIES+48,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,qp)==OFF_QP,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,scene_change_detection)==OFF_SCD,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,screen_content_mode)==OFF_SCD+20,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,aq_mode)==OFF_SCD+24,"");
+_Static_assert(offsetof(SvtAv2EncConfiguration,level_of_parallelism)==OFF_LP,"");
+_Static_assert(sizeof(SvtBufferHeaderType)==144,"");
+_Static_assert(offsetof(SvtBufferHeaderType,p_buffer)==8,"");
+_Static_assert(offsetof(SvtBufferHeaderType,n_filled_len)==16,"");
+_Static_assert(offsetof(SvtBufferHeaderType,n_alloc_len)==20,"");
+_Static_assert(offsetof(SvtBufferHeaderType,pts)==56,"");
+_Static_assert(offsetof(SvtBufferHeaderType,flags)==104,"");
+_Static_assert(sizeof(SvtIOFormat)==40,"");
+_Static_assert(SVT_BUFFERFLAG_EOS==1,"");
+_Static_assert(SVT_BUFFERFLAG_IMPLICIT_FRAME==0x10,"");
+_Static_assert(SVT_ErrorNone==0,"");
+_Static_assert((int)SVT_NoErrorEmptyQueue==(int)0x80002033,"");
+"#;
+
+// svt-av2 changes its public struct with no abi bump
+#[cfg(feature = "svtav2")]
+fn check_svt2_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    println!("cargo:rerun-if-changed={dir}/Source/API/svt_av2_enc.h");
+    println!("cargo:rerun-if-changed={dir}/Source/API/svt_av2.h");
+    println!("cargo:rerun-if-changed=src/svt2.rs");
+    let mut src = SVT2_LAYOUT.to_owned();
+    for (k, key) in [
+        ("CFG_SIZE", "pub const SVT2_CFG_SIZE: usize ="),
+        (
+            "OFF_COLOR_PRIMARIES",
+            "const SVT2_OFF_COLOR_PRIMARIES: usize =",
+        ),
+        ("OFF_QP", "const SVT2_OFF_QP: usize ="),
+        ("OFF_SCD", "const SVT2_OFF_SCD: usize ="),
+        ("OFF_LP", "const SVT2_OFF_LP: usize ="),
+    ] {
+        let v = field("src/svt2.rs", key).ok_or_else(|| format!("src/svt2.rs: {k} not found"))?;
+        src = src.replace(k, v.trim_end_matches(';'));
+    }
+    Command::new("clang")
+        .args(["-std=c11", "-fsyntax-only", "-DARCH_X86_64"])
+        .arg(format!("-I{dir}/Source/API"))
+        .arg(&src_file("svt2_layout.c", &src)?)
+        .status()
+        .is_ok_and(|s| s.success())
+        .then_some(())
+        .ok_or_else(|| "svt-av2 public struct layout changed: update src/svt2.rs".into())
+}
+
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+const DAV2D_LAYOUT: &str = r#"#include <stddef.h>
+#include "dav2d/dav2d.h"
+_Static_assert(sizeof(Dav2dSettings)==SETTINGS_SIZE,"");
+_Static_assert(offsetof(Dav2dSettings,allocator)==24,"");
+_Static_assert(sizeof(Dav2dPicture)==PICTURE_SIZE,"");
+_Static_assert(offsetof(Dav2dPicture,data)==16,"");
+_Static_assert(offsetof(Dav2dPicture,stride)==40,"");
+_Static_assert(offsetof(Dav2dPicture,allocator_data)==296,"");
+"#;
+
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+fn check_dav2d_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    println!("cargo:rerun-if-changed={dir}/install/include/dav2d/dav2d.h");
+    println!("cargo:rerun-if-changed={dir}/install/include/dav2d/picture.h");
+    println!("cargo:rerun-if-changed=src/dav2d.rs");
+    let mut src = DAV2D_LAYOUT.to_owned();
+    for (k, key) in [
+        ("SETTINGS_SIZE", "pub const DAV2D_SETTINGS_SIZE: usize ="),
+        ("PICTURE_SIZE", "pub const DAV2D_PICTURE_SIZE: usize ="),
+    ] {
+        let v = field("src/dav2d.rs", key).ok_or_else(|| format!("src/dav2d.rs: {k} not found"))?;
+        src = src.replace(k, v.trim_end_matches(';'));
+    }
+    Command::new("clang")
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(format!("-I{dir}/install/include"))
+        .arg(&src_file("dav2d_layout.c", &src)?)
+        .status()
+        .is_ok_and(|s| s.success())
+        .then_some(())
+        .ok_or_else(|| "dav2d public struct layout changed: update src/dav2d.rs".into())
+}
+
+#[cfg(any(
+    feature = "svtav2",
+    feature = "avm",
+    feature = "vvenc",
+    feature = "x264",
+    feature = "x265"
+))]
 fn src_file(name: &str, src: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     let probe = format!("{}/{name}", env::var("OUT_DIR")?);
     fs::write(&probe, src)?;
@@ -390,6 +499,32 @@ fn stamp_versions(home: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         field(&format!("{dav1d}/meson.build"), "version:"),
         &dav1d,
     );
+
+    #[cfg(feature = "svtav2")]
+    {
+        let svt2 = format!("{src}/SVT-AV2");
+        stamp(
+            "SVT2",
+            triple(
+                &format!("{svt2}/Source/API/svt_av2.h"),
+                "#define SVT_AV2_VERSION_",
+                ["MAJOR", "MINOR", "PATCHLEVEL"],
+            ),
+            &svt2,
+        );
+        check_svt2_layout(&svt2)?;
+    }
+
+    #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+    {
+        let dav2d = format!("{src}/dav2d");
+        stamp(
+            "DAV2D",
+            field(&format!("{dav2d}/meson.build"), "version:"),
+            &dav2d,
+        );
+        check_dav2d_layout(&dav2d)?;
+    }
 
     #[cfg(feature = "avm")]
     {
@@ -619,6 +754,9 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
                 b.file("asm/sync/ring_mpmc_win.asm");
                 b.file("asm/sync/ring_mpsc_win.asm");
                 b.file("asm/sync/svt_drain_win.asm");
+                if env::var("CARGO_FEATURE_SVTAV2").is_ok() {
+                    b.file("asm/sync/svt2_drain_win.asm");
+                }
                 println!("cargo:rustc-link-lib=dylib=synchronization");
             } else {
                 b.file("asm/sync/sem.asm");
@@ -626,6 +764,9 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
                     b.file("asm/start.asm");
                     b.file("asm/vdso.asm");
                     b.file("asm/sync/svt_drain.asm");
+                    if env::var("CARGO_FEATURE_SVTAV2").is_ok() {
+                        b.file("asm/sync/svt2_drain.asm");
+                    }
                     b.file("asm/sync/ring_spsc.asm");
                     b.file("asm/sync/ring_spmc.asm");
                     b.file("asm/sync/ring_mpmc.asm");
@@ -678,6 +819,26 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         &lib("SvtAv1Enc"),
     );
     println!("cargo:rustc-link-lib=static=SvtAv1Enc");
+
+    #[cfg(feature = "svtav2")]
+    {
+        let svt2_dir = format!("{home}/.local/src/SVT-AV2/Bin/Release");
+        if !Path::new(&format!("{svt2_dir}/{}", lib("svtav2"))).exists() {
+            return Err(format!("{svt2_dir}/{} not found", lib("svtav2")).into());
+        }
+        println!("cargo:rustc-link-search=native={svt2_dir}");
+        println!("cargo:rustc-link-lib=static=svtav2");
+    }
+
+    #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+    {
+        let dav2d_dir = format!("{home}/.local/src/dav2d/install/lib");
+        if !Path::new(&format!("{dav2d_dir}/libdav2d.a")).exists() {
+            return Err(format!("{dav2d_dir}/libdav2d.a not found").into());
+        }
+        println!("cargo:rustc-link-search=native={dav2d_dir}");
+        println!("cargo:rustc-link-lib=static=dav2d");
+    }
 
     #[cfg(feature = "avm")]
     {

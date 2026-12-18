@@ -25,6 +25,8 @@ const AV2E_SET_TRANSFER_CHARACTERISTICS: i32 = 46;
 const AV2E_SET_MATRIX_COEFFICIENTS: i32 = 47;
 const AV2E_SET_CHROMA_SAMPLE_POSITION: i32 = 48;
 const AV2E_SET_COLOR_RANGE: i32 = 52;
+#[cfg(feature = "vship")]
+const AVME_SET_QP: i32 = 25;
 
 const MAX_TILE_WIDTHS: usize = 64;
 const MAX_TILE_HEIGHTS: usize = 64;
@@ -561,6 +563,15 @@ pub fn avm_blit(ec: *mut AvmCodecCtx, t: AvmTmpl, extra: *const u8) {
     unsafe {
         copy_nonoverlapping(extra, (*ec).priv_.cast::<u8>().add(t.off), t.len);
         avm_codec_control(ec, AV2E_SET_COLOR_RANGE, t.range);
+    }
+}
+
+// probe: its q-index is the one re-trigger
+#[cfg(feature = "vship")]
+pub fn avm_blit_qp(ec: *mut AvmCodecCtx, t: AvmTmpl, extra: *const u8, qp: i32) {
+    unsafe {
+        copy_nonoverlapping(extra, (*ec).priv_.cast::<u8>().add(t.off), t.len);
+        avm_codec_control(ec, AVME_SET_QP, qp);
     }
 }
 

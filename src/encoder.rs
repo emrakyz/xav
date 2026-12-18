@@ -17,11 +17,21 @@ use crate::fmath::FloatExt as _;
 use crate::io::Write as _;
 #[cfg(any(feature = "vship", test))]
 use crate::svt::{MAX_QP_VALUE, SVT_AV1_RC_MODE_CQP_OR_CRF};
-#[cfg(not(all(feature = "avm", feature = "vvenc", feature = "x264", feature = "x265")))]
+#[cfg(feature = "svtav2")]
+use crate::svt2::{SvtAv2EncConfiguration, svt_av2_enc_parse_parameter};
+#[cfg(not(all(
+    feature = "svtav2",
+    feature = "avm",
+    feature = "vvenc",
+    feature = "x264",
+    feature = "x265"
+)))]
 use crate::util::assume_unreachable;
+#[cfg(all(feature = "vvenc", feature = "vship"))]
+use crate::vvenc::VVENC_MAX_QP;
 use crate::{
-    Encoder::{Avm, SvtAv1, Vvenc, X264, X265},
-    ffms::VidInf,
+    Encoder::{Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
+    ffms::{Mastering, VidInf},
     svt::{
         ChromaPoints, ContentLightLevel, EbSvtAv1EncConfiguration, MasteringDisplayInfo,
         svt_av1_enc_parse_parameter,
@@ -32,6 +42,7 @@ use crate::{
 pub enum Encoder {
     #[default]
     SvtAv1,
+    SvtAv2,
     Avm,
     Vvenc,
     X265,
@@ -42,6 +53,8 @@ impl Encoder {
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "svt-av1" => Some(SvtAv1),
+            #[cfg(feature = "svtav2")]
+            "svt-av2" => Some(SvtAv2),
             #[cfg(feature = "avm")]
             "avm" => Some(Avm),
             #[cfg(feature = "vvenc")]
@@ -56,7 +69,7 @@ impl Encoder {
 
     pub const fn extension(self) -> &'static str {
         match self {
-            SvtAv1 | Avm => "obu",
+            SvtAv1 | SvtAv2 | Avm => "obu",
             Vvenc => "266",
             X265 => "265",
             X264 => "264",
@@ -66,7 +79,7 @@ impl Encoder {
     pub const fn codec_id(self) -> &'static [u8] {
         match self {
             SvtAv1 => b"V_AV1",
-            Avm => b"V_AV2",
+            SvtAv2 | Avm => b"V_AV2",
             Vvenc => b"V_MPEGI/ISO/VVC",
             X265 => b"V_MPEGH/ISO/HEVC",
             X264 => b"V_MPEG4/ISO/AVC",
@@ -76,7 +89,7 @@ impl Encoder {
     pub const fn codec_name(self) -> &'static [u8] {
         match self {
             SvtAv1 => b"Alliance for Open Media AV1 Video codec",
-            Avm => b"Alliance for Open Media AV2 Video codec",
+            SvtAv2 | Avm => b"Alliance for Open Media AV2 Video codec",
             Vvenc => b"VVC/H.266",
             X265 => b"HEVC/H.265",
             X264 => b"AVC/H.264",
@@ -86,6 +99,10 @@ impl Encoder {
     pub fn version(self) -> String {
         match self {
             SvtAv1 => concat!("SVT-AV1 v", env!("XAV_V_SVT")).to_owned(),
+            #[cfg(feature = "svtav2")]
+            SvtAv2 => concat!("SVT-AV2 v", env!("XAV_V_SVT2")).to_owned(),
+            #[cfg(not(feature = "svtav2"))]
+            SvtAv2 => assume_unreachable(),
             #[cfg(feature = "avm")]
             Avm => concat!("AVM v", env!("XAV_V_AVM")).to_owned(),
             #[cfg(not(feature = "avm"))]
@@ -105,12 +122,23 @@ impl Encoder {
         }
     }
 
-    pub const fn qp_step(self) -> f32 {
-        if matches!(self, Avm | Vvenc) {
-            1.0
-        } else {
-            0.25
+    // tq crf grid step; default -f & highest -f in 1 test when args are parsed
+    // av2 crf is qindex (av1 crf x4 ~ qindex)
+    #[cfg(feature = "vship")]
+    #[cfg_attr(
+        not(any(feature = "avm", feature = "svtav2", feature = "vvenc")),
+        expect(clippy::unused_self, reason = "svt-av1 & x26* share one grid")
+    )]
+    pub const fn tq_grid(self) -> (f32, [f32; 2], f32) {
+        #[cfg(any(feature = "avm", feature = "svtav2"))]
+        if matches!(self, SvtAv2 | Avm) {
+            return (1.0, [32.0, 192.0], 255.0);
         }
+        #[cfg(feature = "vvenc")]
+        if matches!(self, Vvenc) {
+            return (1.0, [8.0, 48.0], VVENC_MAX_QP as f32);
+        }
+        (0.25, [8.0, 48.0], f32::INFINITY)
     }
 
     // svt/avm read it raw
@@ -715,75 +743,105 @@ const fn h26x_matrix_coef_str(v: i8) -> &'static str {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn parse_svt_param(conf: *mut EbSvtAv1EncConfiguration, name: &str, value: &str) {
-    let n = unsafe { CString::from_vec_unchecked(name.into()) };
-    let v = unsafe { CString::from_vec_unchecked(value.into()) };
-    unsafe { svt_av1_enc_parse_parameter(conf, n.as_ptr(), v.as_ptr()) };
-}
-
-#[cold]
-#[inline(never)]
-pub fn parse_svt_params(conf: *mut EbSvtAv1EncConfiguration, params: &str) {
-    let mut iter = params.split_whitespace();
-    while let Some(key) = iter.next() {
-        if let Some(name) = key.strip_prefix("--")
-            && let Some(val) = iter.next()
-        {
-            parse_svt_param(conf, name, val);
-        }
+// svt-av1 & svt-av2 take hdr: chroma 2^16, max-luma 2^8, min-luma 2^14
+fn svt_md(m: &Mastering) -> MasteringDisplayInfo {
+    let q = |v: f64| ((v * 65536.0).round().min(65535.0) as u16).to_be();
+    let cp = |(x, y): (f64, f64)| ChromaPoints { x: q(x), y: q(y) };
+    MasteringDisplayInfo {
+        r: cp(m.r),
+        g: cp(m.g),
+        b: cp(m.b),
+        white_point: cp(m.wp),
+        max_luma: ((m.lum_max * 256.0).round() as u32).to_be(),
+        min_luma: ((m.lum_min * 16384.0).round() as u32).to_be(),
     }
 }
 
-#[cold]
-#[inline(never)]
-pub fn set_svt_base(
-    conf: *mut EbSvtAv1EncConfiguration,
-    inf: &VidInf,
-    params: &str,
-    width: u32,
-    height: u32,
-) {
-    unsafe {
-        (*conf).intra_period_length = -1;
-        (*conf).source_width = width;
-        (*conf).source_height = height;
-        (*conf).scene_change_detection = 0;
-        (*conf).screen_content_mode = 0;
-        (*conf).encoder_bit_depth = 10;
-        (*conf).encoder_color_format = 1;
-        (*conf).profile = 0;
-        (*conf).rate_control_mode = 0;
-        (*conf).frame_rate_numerator = inf.fps_num;
-        (*conf).frame_rate_denominator = inf.fps_den;
-        (*conf).color_primaries = i32::from(inf.color_primaries);
-        (*conf).transfer_characteristics = i32::from(inf.transfer_characteristics);
-        (*conf).matrix_coefficients = i32::from(inf.matrix_coefficients);
-        (*conf).color_range = i32::from(inf.color_range);
-        (*conf).chroma_sample_position = i32::from(inf.chroma_sample_position);
-        if let Some(m) = inf.mastering {
-            let q = |v: f64| ((v * 65536.0).round().min(65535.0) as u16).to_be();
-            let cp = |(x, y): (f64, f64)| ChromaPoints { x: q(x), y: q(y) };
-            (*conf).mastering_display = MasteringDisplayInfo {
-                r: cp(m.r),
-                g: cp(m.g),
-                b: cp(m.b),
-                white_point: cp(m.wp),
-                max_luma: ((m.lum_max * 256.0).round() as u32).to_be(),
-                min_luma: ((m.lum_min * 16384.0).round() as u32).to_be(),
-            };
-        }
-        if let Some((c, f)) = inf.content_light_level {
-            (*conf).content_light_level = ContentLightLevel {
-                max_cll: c.to_be(),
-                max_fall: f.to_be(),
-            };
-        }
+const fn svt_cll((c, f): (u16, u16)) -> ContentLightLevel {
+    ContentLightLevel {
+        max_cll: c.to_be(),
+        max_fall: f.to_be(),
     }
-
-    parse_svt_params(conf, params);
 }
+
+macro_rules! make_parse_svt {
+    ($one:ident, $all:ident, $conf:ty, $lib:ident) => {
+        #[cold]
+        #[inline(never)]
+        fn $one(conf: *mut $conf, name: &str, value: &str) {
+            let n = unsafe { CString::from_vec_unchecked(name.into()) };
+            let v = unsafe { CString::from_vec_unchecked(value.into()) };
+            unsafe { $lib(conf, n.as_ptr(), v.as_ptr()) };
+        }
+
+        #[cold]
+        #[inline(never)]
+        pub fn $all(conf: *mut $conf, params: &str) {
+            let mut iter = params.split_whitespace();
+            while let Some(key) = iter.next() {
+                if let Some(name) = key.strip_prefix("--")
+                    && let Some(val) = iter.next()
+                {
+                    $one(conf, name, val);
+                }
+            }
+        }
+    };
+}
+
+make_parse_svt!(
+    parse_svt_param,
+    parse_svt_params,
+    EbSvtAv1EncConfiguration,
+    svt_av1_enc_parse_parameter
+);
+#[cfg(feature = "svtav2")]
+make_parse_svt!(
+    parse_svt2_param,
+    parse_svt2_params,
+    SvtAv2EncConfiguration,
+    svt_av2_enc_parse_parameter
+);
+
+macro_rules! make_set_svt_base {
+    ($name:ident, $conf:ty, $parse:ident) => {
+        #[cold]
+        #[inline(never)]
+        pub fn $name(conf: *mut $conf, inf: &VidInf, params: &str, width: u32, height: u32) {
+            unsafe {
+                (*conf).intra_period_length = -1;
+                (*conf).source_width = width;
+                (*conf).source_height = height;
+                (*conf).scene_change_detection = 0;
+                (*conf).screen_content_mode = 0;
+                (*conf).encoder_bit_depth = 10;
+                (*conf).encoder_color_format = 1;
+                (*conf).profile = 0;
+                (*conf).rate_control_mode = 0;
+                (*conf).frame_rate_numerator = inf.fps_num;
+                (*conf).frame_rate_denominator = inf.fps_den;
+                (*conf).color_primaries = i32::from(inf.color_primaries);
+                (*conf).transfer_characteristics = i32::from(inf.transfer_characteristics);
+                (*conf).matrix_coefficients = i32::from(inf.matrix_coefficients);
+                (*conf).color_range = i32::from(inf.color_range);
+                (*conf).chroma_sample_position = i32::from(inf.chroma_sample_position);
+                if let Some(ref m) = inf.mastering {
+                    (*conf).mastering_display = svt_md(m);
+                }
+                if let Some(cll) = inf.content_light_level {
+                    (*conf).content_light_level = svt_cll(cll);
+                }
+            }
+
+            $parse(conf, params);
+        }
+    };
+}
+
+make_set_svt_base!(set_svt_base, EbSvtAv1EncConfiguration, parse_svt_params);
+// colorimetry & hdr not signalled by svt-av2 yet
+#[cfg(feature = "svtav2")]
+make_set_svt_base!(set_svt2_base, SvtAv2EncConfiguration, parse_svt2_params);
 
 #[cfg(any(feature = "vship", test))]
 pub fn set_svt_crf(conf: *mut EbSvtAv1EncConfiguration, crf: f32) {
@@ -796,4 +854,10 @@ pub fn set_svt_crf(conf: *mut EbSvtAv1EncConfiguration, crf: f32) {
         (*conf).aq_mode = 2;
         (*conf).extended_crf_qindex_offset = (ext - qp * 4) as u8;
     }
+}
+
+// base holds rc 0 & aq 2; crf is qindex alone
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+pub fn set_svt2_crf(conf: *mut SvtAv2EncConfiguration, crf: f32) {
+    unsafe { (*conf).qp = crf as i32 };
 }

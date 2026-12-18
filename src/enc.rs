@@ -25,6 +25,8 @@ use core::{
 #[cfg(not(target_os = "linux"))]
 use std::path::MAIN_SEPARATOR;
 
+#[cfg(all(feature = "avm", feature = "vship"))]
+use crate::avm::avm_blit_qp;
 #[cfg(feature = "avm")]
 use crate::avm::{
     AVM_CFG_SIZE, AVM_CODEC_CX_FRAME_PKT, AVM_CODEC_OK, AVM_CTRL_CNT, AVM_IMG_FMT_I42016,
@@ -36,10 +38,14 @@ use crate::avm::{
 use crate::chan::{mpmc_close, mpmc_recv, mpmc_send, mpsc_recv, mpsc_send};
 #[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
 use crate::encoder::ParamBufs;
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+use crate::encoder::set_svt2_crf;
 #[cfg(any(feature = "x264", feature = "x265"))]
 use crate::encoder::{H26xArgv, h26x_zone_args};
 #[cfg(all(target_os = "linux", not(test), feature = "vship"))]
 use crate::fmath::FloatExt as _;
+#[cfg(any(feature = "svtav2", feature = "vship"))]
+use crate::thread::available_parallelism;
 #[cfg(all(feature = "x264", feature = "vship"))]
 use crate::tq::make_avc;
 #[cfg(all(feature = "x265", feature = "vship"))]
@@ -50,13 +56,25 @@ use crate::tq::{
     calc_cvvdp_10b_annexb, calc_cvvdp_rem_annexb, calc_ssimu2_8b_annexb, calc_ssimu2_10b_annexb,
     calc_ssimu2_rem_annexb, pad_probe, prep_annexb,
 };
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+use crate::tq::{
+    calc_butter_8b_dav2d, calc_butter_10b_dav2d, calc_butter_rem_dav2d, calc_cvvdp_8b_dav2d,
+    calc_cvvdp_10b_dav2d, calc_cvvdp_rem_dav2d, calc_ssimu2_8b_dav2d, calc_ssimu2_10b_dav2d,
+    calc_ssimu2_rem_dav2d, make_dav2d, prep_dav2d,
+};
 #[cfg(all(feature = "vvenc", feature = "vship"))]
 use crate::tq::{
     calc_butter_8b_vvdec, calc_butter_10b_vvdec, calc_butter_rem_vvdec, calc_cvvdp_8b_vvdec,
     calc_cvvdp_10b_vvdec, calc_cvvdp_rem_vvdec, calc_ssimu2_8b_vvdec, calc_ssimu2_10b_vvdec,
     calc_ssimu2_rem_vvdec, make_vvdec, prep_vvdec,
 };
-#[cfg(not(all(feature = "avm", feature = "vvenc", feature = "x264", feature = "x265")))]
+#[cfg(not(all(
+    feature = "svtav2",
+    feature = "avm",
+    feature = "vvenc",
+    feature = "x264",
+    feature = "x265"
+)))]
 use crate::util::assume_unreachable;
 #[cfg(all(feature = "x264", feature = "vship"))]
 use crate::x264::x264_crf;
@@ -69,7 +87,7 @@ use crate::{
     dec::{Bufs, dec_chnks, dec_pipe},
     encoder::{
         EncConfig, Encoder,
-        Encoder::{Avm, SvtAv1, Vvenc, X264, X265},
+        Encoder::{Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
         SVT_CONF_SIZE, Tmpl, parse_svt_params, set_svt_base,
     },
     error::fatal,
@@ -101,7 +119,7 @@ use crate::{
     chunk::MAX_CHNK_FRAMES,
     fs::{File as FsFile, OpenOptions, read, write},
     pipeline::MetricProgs,
-    thread::{PHandle, available_parallelism, pspawn},
+    thread::{PHandle, pspawn},
     tq::{
         Agg, MetricBufs, Probe, calc_butter_8b_dav1d, calc_butter_10b_dav1d, calc_butter_rem_dav1d,
         calc_cvvdp_8b_dav1d, calc_cvvdp_10b_dav1d, calc_cvvdp_rem_dav1d, calc_ssimu2_8b_dav1d,
@@ -135,6 +153,16 @@ use crate::{
         VVENC_CFG_SIZE, VVENC_MAX_QP, VVENC_OK, VVENC_TQ_HDR, VvencAccessUnit, VvencYuvBuffer,
         VvencYuvPlane, vvenc_derive, vvenc_encode, vvenc_encoder_close, vvenc_open, vvenc_parse,
         vvenc_qp, vvenc_simd,
+    },
+};
+#[cfg(feature = "svtav2")]
+use crate::{
+    encoder::{parse_svt2_params, set_svt2_base},
+    svt2::{
+        SVT_BUFFERFLAG_IMPLICIT_FRAME, SVT_NO_ERROR_EMPTY_QUEUE, SVT2_CFG_SIZE,
+        SvtAv2EncConfiguration, svt_av2_enc_deinit, svt_av2_enc_deinit_handle,
+        svt_av2_enc_get_packet, svt_av2_enc_init, svt_av2_enc_init_handle,
+        svt_av2_enc_release_out_buffer, svt_av2_enc_send_picture, svt_av2_enc_set_parameter,
     },
 };
 
@@ -484,6 +512,70 @@ fn resolve_svt_crf_enc(inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
     }
 }
 
+// lp 1 runs kernels inside send/get: drain inline
+// inline is right with kernel threads too; async drain only with them
+#[cfg(feature = "svtav2")]
+#[cold]
+#[inline(never)]
+fn svt2_st(tmpls: &[Arc<[u64]>]) -> bool {
+    tmpls.iter().any(|t| {
+        match unsafe { (*t.as_ptr().cast::<SvtAv2EncConfiguration>()).level_of_parallelism } {
+            0 => available_parallelism() == 1,
+            lp => lp == 1,
+        }
+    })
+}
+
+#[cfg(feature = "svtav2")]
+#[cold]
+#[inline(never)]
+fn resolve_svt2_enc(
+    st: bool,
+    strat: &DecStrat,
+    is_nv12: bool,
+    inf: &VidInf,
+    pipe: &Pipeline,
+) -> LibEncFn {
+    let (mt, st_fn): (LibEncFn, LibEncFn) = if strat.is_raw() {
+        (enc_svt2_direct, enc_svt2_st_direct)
+    } else if is_nv12 {
+        if nv12_exact(pipe) {
+            (enc_svt2_nv12_drop, enc_svt2_st_nv12_drop)
+        } else {
+            (enc_svt2_nv12_drop_rem, enc_svt2_st_nv12_drop_rem)
+        }
+    } else if inf.is_10b {
+        if unpack_exact(pipe) {
+            (enc_svt2_unpack_drop, enc_svt2_st_unpack_drop)
+        } else {
+            (enc_svt2_unpack_drop_rem, enc_svt2_st_unpack_drop_rem)
+        }
+    } else if pipe.frame_sz.is_multiple_of(SHIFT_CHUNK) {
+        (enc_svt2_drop, enc_svt2_st_drop)
+    } else {
+        (enc_svt2_drop_rem, enc_svt2_st_drop_rem)
+    };
+    if st { st_fn } else { mt }
+}
+
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+#[cold]
+#[inline(never)]
+fn resolve_svt2_crf_enc(st: bool, inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
+    let (mt, st_fn): (LibEncFn, LibEncFn) = if inf.is_10b {
+        if unpack_exact(pipe) {
+            (enc_svt2_lib_unpack, enc_svt2_st_lib_unpack)
+        } else {
+            (enc_svt2_lib_unpack_rem, enc_svt2_st_lib_unpack_rem)
+        }
+    } else if pipe.frame_sz.is_multiple_of(SHIFT_CHUNK) {
+        (enc_svt2_lib, enc_svt2_st_lib)
+    } else {
+        (enc_svt2_lib_rem, enc_svt2_st_lib_rem)
+    };
+    if st { st_fn } else { mt }
+}
+
 const fn nv12_exact(pipe: &Pipeline) -> bool {
     (pipe.final_w * pipe.final_h).is_multiple_of(SHIFT_CHUNK)
         && (pipe.half_w * pipe.half_h).is_multiple_of(SHIFT_CHUNK * 2)
@@ -515,6 +607,23 @@ fn resolve_avm_enc(strat: &DecStrat, is_nv12: bool, inf: &VidInf, pipe: &Pipelin
         enc_avm_conv
     } else {
         enc_avm_conv_rem
+    }
+}
+
+#[cfg(all(feature = "avm", feature = "vship"))]
+#[cold]
+#[inline(never)]
+fn resolve_avm_crf_enc(inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
+    if inf.is_10b {
+        if unpack_exact(pipe) {
+            enc_avm_lib_unpack
+        } else {
+            enc_avm_lib_unpack_rem
+        }
+    } else if pipe.frame_sz.is_multiple_of(SHIFT_CHUNK) {
+        enc_avm_lib
+    } else {
+        enc_avm_lib_rem
     }
 }
 
@@ -646,8 +755,17 @@ fn resolve_x264_crf_enc(inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
 
 #[cfg(feature = "vship")]
 #[cold]
-fn resolve_crf_enc(encoder: Encoder, inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
+#[cfg_attr(not(feature = "svtav2"), expect(unused_variables))]
+fn resolve_crf_enc(encoder: Encoder, inf: &VidInf, pipe: &Pipeline, t: &TqTmpls) -> LibEncFn {
     match encoder {
+        #[cfg(feature = "svtav2")]
+        SvtAv2 => resolve_svt2_crf_enc(
+            svt2_st(&t.base) || t.alt.as_deref().is_some_and(svt2_st),
+            inf,
+            pipe,
+        ),
+        #[cfg(feature = "avm")]
+        Avm => resolve_avm_crf_enc(inf, pipe),
         #[cfg(feature = "vvenc")]
         Vvenc => resolve_vvenc_crf_enc(inf, pipe),
         #[cfg(feature = "x265")]
@@ -659,14 +777,18 @@ fn resolve_crf_enc(encoder: Encoder, inf: &VidInf, pipe: &Pipeline) -> LibEncFn 
 }
 
 #[cold]
+#[cfg_attr(not(feature = "svtav2"), expect(unused_variables))]
 fn resolve_lib_enc(
     encoder: Encoder,
     strat: &DecStrat,
     is_nv12: bool,
     inf: &VidInf,
     pipe: &Pipeline,
+    tmpls: &[Arc<[u64]>],
 ) -> LibEncFn {
     match encoder {
+        #[cfg(feature = "svtav2")]
+        SvtAv2 => resolve_svt2_enc(svt2_st(tmpls), strat, is_nv12, inf, pipe),
         #[cfg(feature = "avm")]
         Avm => resolve_avm_enc(strat, is_nv12, inf, pipe),
         #[cfg(feature = "vvenc")]
@@ -731,7 +853,6 @@ pub fn enc_all<const S: bool>(
         strat
     };
     let pipe = Pipeline::new(inf, &strat);
-    let lib_enc_fn = resolve_lib_enc(args.encoder, &strat, is_nv12, inf, &pipe);
     #[cfg(feature = "vship")]
     let probe_fn = resolve_probe_fn(args.encoder);
 
@@ -769,6 +890,7 @@ pub fn enc_all<const S: bool>(
     };
 
     let tmpls = build_zoned(build, inf, params, pipe, &zones, (-1, -1));
+    let lib_enc_fn = resolve_lib_enc(args.encoder, &strat, is_nv12, inf, pipe, &tmpls);
     let chnk_fn = resolve_chnk_fn(!zones.is_empty(), !args.encoder.lib_params());
     let fill = resolve_fill(args.encoder);
 
@@ -906,7 +1028,7 @@ fn max_chnk_bytes(chnks: &[Chunk], pipe: &Pipeline) -> usize {
         reason = "line and file borrow from the guard to the end"
     )
 )]
-fn complete_chnk(
+fn complete_chnk<const Q: bool>(
     chnk_idx: u16,
     chnk_frames: usize,
     file_sz: u64,
@@ -937,15 +1059,28 @@ fn complete_chnk(
     );
     let mut it = tq_state.probes.iter().zip(&tq_state.probe_szs);
     let (p, &(_, sz)) = unsafe { it.next().unwrap_unchecked() };
-    _ = write!(line, "[{:.2},{:.4},{sz}]", p.crf, p.score);
-    for (p, &(_, sz)) in it {
-        _ = write!(line, ",[{:.2},{:.4},{sz}]", p.crf, p.score);
+    // av2 qindex is int; written & parsed as one
+    if Q {
+        _ = write!(line, "[{},{:.4},{sz}]", p.crf as u32, p.score);
+        for (p, &(_, sz)) in it {
+            _ = write!(line, ",[{},{:.4},{sz}]", p.crf as u32, p.score);
+        }
+        _ = writeln!(
+            line,
+            "],\"fc\":{},\"fs\":{:.4},\"fz\":{file_sz}}}",
+            best.crf as u32, best.score
+        );
+    } else {
+        _ = write!(line, "[{:.2},{:.4},{sz}]", p.crf, p.score);
+        for (p, &(_, sz)) in it {
+            _ = write!(line, ",[{:.2},{:.4},{sz}]", p.crf, p.score);
+        }
+        _ = writeln!(
+            line,
+            "],\"fc\":{:.2},\"fs\":{:.4},\"fz\":{file_sz}}}",
+            best.crf, best.score
+        );
     }
-    _ = writeln!(
-        line,
-        "],\"fc\":{:.2},\"fs\":{:.4},\"fz\":{file_sz}}}",
-        best.crf, best.score
-    );
 
     if let Some(f) = file.as_mut() {
         _ = f.write_all(line.as_bytes());
@@ -986,7 +1121,7 @@ type MetricLoopFn = fn(&SeqRing, &SeqRing, &TQWorkerCtx, usize, Option<Disp>);
 
 #[cfg(feature = "vship")]
 macro_rules! make_metric_loop {
-    ($name:ident, $mk_dec:expr, $prep:expr, $retain:expr, $output:expr, $calc:expr) => {
+    ($name:ident, $q:literal, $mk_dec:expr, $prep:expr, $retain:expr, $output:expr, $calc:expr) => {
         fn $name(
             rx: &SeqRing,
             work_tx: &SeqRing,
@@ -1041,7 +1176,7 @@ macro_rules! make_metric_loop {
                         best.crf,
                         pkg.probe.len(),
                     );
-                    complete_chnk(pkg.chnk.idx, pkg.frame_cnt, sz, ctx, tq_st, best);
+                    complete_chnk::<$q>(pkg.chnk.idx, pkg.frame_cnt, sz, ctx, tq_st, best);
                     ctx.bufs.give(slot);
                     continue;
                 }
@@ -1089,7 +1224,7 @@ macro_rules! make_metric_loop {
                             best.crf,
                             pkg.probe.len(),
                         );
-                        complete_chnk(pkg.chnk.idx, pkg.frame_cnt, sz, ctx, tq_state, best);
+                        complete_chnk::<$q>(pkg.chnk.idx, pkg.frame_cnt, sz, ctx, tq_state, best);
                         ctx.bufs.give(slot);
                     }
                 } else {
@@ -1103,6 +1238,7 @@ macro_rules! make_metric_loop {
 #[cfg(feature = "vship")]
 macro_rules! make_metric_group {
     (
+        $q:literal,
         $mk_dec:expr,
         $prep:expr,
         $retain:expr,
@@ -1126,20 +1262,21 @@ macro_rules! make_metric_group {
         $cvr:ident,
         $c_cvr:expr
     ) => {
-        make_metric_loop!($ss8, $mk_dec, $prep, $retain, $output, $c_ss8);
-        make_metric_loop!($ss10, $mk_dec, $prep, $retain, $output, $c_ss10);
-        make_metric_loop!($ssr, $mk_dec, $prep, $retain, $output, $c_ssr);
-        make_metric_loop!($bu8, $mk_dec, $prep, $retain, $output, $c_bu8);
-        make_metric_loop!($bu10, $mk_dec, $prep, $retain, $output, $c_bu10);
-        make_metric_loop!($bur, $mk_dec, $prep, $retain, $output, $c_bur);
-        make_metric_loop!($cv8, $mk_dec, $prep, $retain, $output, $c_cv8);
-        make_metric_loop!($cv10, $mk_dec, $prep, $retain, $output, $c_cv10);
-        make_metric_loop!($cvr, $mk_dec, $prep, $retain, $output, $c_cvr);
+        make_metric_loop!($ss8, $q, $mk_dec, $prep, $retain, $output, $c_ss8);
+        make_metric_loop!($ss10, $q, $mk_dec, $prep, $retain, $output, $c_ss10);
+        make_metric_loop!($ssr, $q, $mk_dec, $prep, $retain, $output, $c_ssr);
+        make_metric_loop!($bu8, $q, $mk_dec, $prep, $retain, $output, $c_bu8);
+        make_metric_loop!($bu10, $q, $mk_dec, $prep, $retain, $output, $c_bu10);
+        make_metric_loop!($bur, $q, $mk_dec, $prep, $retain, $output, $c_bur);
+        make_metric_loop!($cv8, $q, $mk_dec, $prep, $retain, $output, $c_cv8);
+        make_metric_loop!($cv10, $q, $mk_dec, $prep, $retain, $output, $c_cv10);
+        make_metric_loop!($cvr, $q, $mk_dec, $prep, $retain, $output, $c_cvr);
     };
 }
 
 #[cfg(feature = "vship")]
 make_metric_group!(
+    false,
     make_dav1d,
     prep_dav1d,
     retain_swap,
@@ -1165,6 +1302,7 @@ make_metric_group!(
 );
 #[cfg(feature = "vship")]
 make_metric_group!(
+    false,
     make_dav1d,
     prep_dav1d,
     retain_noop,
@@ -1188,8 +1326,61 @@ make_metric_group!(
     met_da_cv_rem,
     calc_cvvdp_rem_dav1d
 );
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+make_metric_group!(
+    true,
+    make_dav2d,
+    prep_dav2d,
+    retain_swap,
+    output_bytes,
+    met_e_ss_8b,
+    calc_ssimu2_8b_dav2d,
+    met_e_ss_10b,
+    calc_ssimu2_10b_dav2d,
+    met_e_ss_rem,
+    calc_ssimu2_rem_dav2d,
+    met_e_bu_8b,
+    calc_butter_8b_dav2d,
+    met_e_bu_10b,
+    calc_butter_10b_dav2d,
+    met_e_bu_rem,
+    calc_butter_rem_dav2d,
+    met_e_cv_8b,
+    calc_cvvdp_8b_dav2d,
+    met_e_cv_10b,
+    calc_cvvdp_10b_dav2d,
+    met_e_cv_rem,
+    calc_cvvdp_rem_dav2d
+);
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+make_metric_group!(
+    true,
+    make_dav2d,
+    prep_dav2d,
+    retain_noop,
+    output_probe,
+    met_ea_ss_8b,
+    calc_ssimu2_8b_dav2d,
+    met_ea_ss_10b,
+    calc_ssimu2_10b_dav2d,
+    met_ea_ss_rem,
+    calc_ssimu2_rem_dav2d,
+    met_ea_bu_8b,
+    calc_butter_8b_dav2d,
+    met_ea_bu_10b,
+    calc_butter_10b_dav2d,
+    met_ea_bu_rem,
+    calc_butter_rem_dav2d,
+    met_ea_cv_8b,
+    calc_cvvdp_8b_dav2d,
+    met_ea_cv_10b,
+    calc_cvvdp_10b_dav2d,
+    met_ea_cv_rem,
+    calc_cvvdp_rem_dav2d
+);
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
+    false,
     make_vvdec,
     prep_vvdec,
     retain_swap,
@@ -1215,6 +1406,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
+    false,
     make_vvdec,
     prep_vvdec,
     retain_noop,
@@ -1240,6 +1432,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
+    false,
     make_hevc,
     prep_annexb,
     retain_swap,
@@ -1265,6 +1458,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
+    false,
     make_hevc,
     prep_annexb,
     retain_noop,
@@ -1290,6 +1484,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
+    false,
     make_avc,
     prep_annexb,
     retain_swap,
@@ -1315,6 +1510,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
+    false,
     make_avc,
     prep_annexb,
     retain_noop,
@@ -1378,6 +1574,30 @@ fn dav1d_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
         by_shape(inf, pipe, met_da_cv_8b, met_da_cv_10b, met_da_cv_rem)
     } else {
         by_shape(inf, pipe, met_da_ss_8b, met_da_ss_10b, met_da_ss_rem)
+    }
+}
+
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+#[cold]
+fn dav2d_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+    if tq.use_butter {
+        by_shape(inf, pipe, met_e_bu_8b, met_e_bu_10b, met_e_bu_rem)
+    } else if tq.use_cvvdp {
+        by_shape(inf, pipe, met_e_cv_8b, met_e_cv_10b, met_e_cv_rem)
+    } else {
+        by_shape(inf, pipe, met_e_ss_8b, met_e_ss_10b, met_e_ss_rem)
+    }
+}
+
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+#[cold]
+fn dav2d_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+    if tq.use_butter {
+        by_shape(inf, pipe, met_ea_bu_8b, met_ea_bu_10b, met_ea_bu_rem)
+    } else if tq.use_cvvdp {
+        by_shape(inf, pipe, met_ea_cv_8b, met_ea_cv_10b, met_ea_cv_rem)
+    } else {
+        by_shape(inf, pipe, met_ea_ss_8b, met_ea_ss_10b, met_ea_ss_rem)
     }
 }
 
@@ -1454,6 +1674,10 @@ fn avc_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
 }
 
 #[cfg(feature = "vship")]
+type TqLogFn = fn(&Path, &Path, &VidInf, &str);
+
+// sum parser rides with probe decoder; av2 logs qindex as int
+#[cfg(feature = "vship")]
 #[cold]
 #[inline(never)]
 fn resolve_metric_loop(
@@ -1462,22 +1686,30 @@ fn resolve_metric_loop(
     tq: &TQCtx,
     inf: &VidInf,
     pipe: &Pipeline,
-) -> MetricLoopFn {
+) -> (MetricLoopFn, TqLogFn) {
     match (encoder, use_alt) {
+        #[cfg(feature = "svtav2")]
+        (SvtAv2, false) => (dav2d_loop(tq, inf, pipe), write_tq_log::<true>),
+        #[cfg(feature = "svtav2")]
+        (SvtAv2, true) => (dav2d_alt_loop(tq, inf, pipe), write_tq_log::<true>),
+        #[cfg(feature = "avm")]
+        (Avm, false) => (dav2d_loop(tq, inf, pipe), write_tq_log::<true>),
+        #[cfg(feature = "avm")]
+        (Avm, true) => (dav2d_alt_loop(tq, inf, pipe), write_tq_log::<true>),
         #[cfg(feature = "vvenc")]
-        (Vvenc, false) => vvdec_loop(tq, inf, pipe),
+        (Vvenc, false) => (vvdec_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "vvenc")]
-        (Vvenc, true) => vvdec_alt_loop(tq, inf, pipe),
+        (Vvenc, true) => (vvdec_alt_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "x265")]
-        (X265, false) => hevc_loop(tq, inf, pipe),
+        (X265, false) => (hevc_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "x265")]
-        (X265, true) => hevc_alt_loop(tq, inf, pipe),
+        (X265, true) => (hevc_alt_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "x264")]
-        (X264, false) => avc_loop(tq, inf, pipe),
+        (X264, false) => (avc_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "x264")]
-        (X264, true) => avc_alt_loop(tq, inf, pipe),
-        (_, false) => dav1d_loop(tq, inf, pipe),
-        (_, true) => dav1d_alt_loop(tq, inf, pipe),
+        (X264, true) => (avc_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        (_, false) => (dav1d_loop(tq, inf, pipe), write_tq_log::<false>),
+        (_, true) => (dav1d_alt_loop(tq, inf, pipe), write_tq_log::<false>),
     }
 }
 
@@ -1772,7 +2004,9 @@ fn enc_tq<const S: bool>(
 
     init_device().unwrap_or_else(|e| fatal(e));
 
-    let metric_workers = spawn_tq_metric(args.metric_worker, &met, &dec.coord, &sc);
+    let (metric_loop, tq_log) =
+        resolve_metric_loop(sc.encoder, sc.use_alt_param, &sc.tq_ctx, sc.inf, sc.pipe);
+    let metric_workers = spawn_tq_metric(metric_loop, args.metric_worker, &met, &dec.coord, &sc);
 
     let workers = spawn_tq_encoders(&dec.enc, &met, &sc);
 
@@ -1781,7 +2015,7 @@ fn enc_tq<const S: bool>(
     unsafe { mpmc_close(Arc::as_ptr(&met)) };
     metric_workers.into_iter().for_each(PHandle::join);
 
-    write_tq_log(&args.inp, work_dir, inf, sc.tq_ctx.metric_name());
+    tq_log(&args.inp, work_dir, inf, sc.tq_ctx.metric_name());
     drop(prog);
     join_one(display_handle);
 }
@@ -1807,13 +2041,12 @@ struct TQSpawnCtx<'a> {
 
 #[cfg(feature = "vship")]
 fn spawn_tq_metric(
+    metric_loop: MetricLoopFn,
     metric_worker: usize,
     met: &Arc<SeqRing>,
     coord: &Arc<SeqRing>,
     sc: &TQSpawnCtx,
 ) -> Vec<PHandle> {
-    let metric_loop =
-        resolve_metric_loop(sc.encoder, sc.use_alt_param, &sc.tq_ctx, sc.inf, sc.pipe);
     let threads = available_parallelism() as i32;
     let ext = sc.encoder.extension();
     let disp = sc.args.disp;
@@ -1875,7 +2108,7 @@ fn spawn_tq_encoders(
     let mut workers = Vec::new();
     let fill = resolve_fill_crf(sc.encoder);
     let probe_fn = resolve_probe_fn(sc.encoder);
-    let crf_enc = resolve_crf_enc(sc.encoder, sc.inf, sc.pipe);
+    let crf_enc = resolve_crf_enc(sc.encoder, sc.inf, sc.pipe, &tmpls);
     let tq_loop = resolve_tq_loop(!sc.zones.is_empty(), !sc.encoder.lib_params());
     for worker_id in 0..sc.worker_cnt {
         let (rx, tx) = (Arc::clone(enc), Arc::clone(met));
@@ -2002,7 +2235,7 @@ const fn fill_none(_: &mut Scratch, _: &[Arc<[u64]>], _: &[Arc<[u64]>]) -> usize
 #[cfg_attr(not(feature = "vvenc"), expect(unused_variables))]
 const fn tmpl_scale(encoder: Encoder, qp: (i32, i32)) -> u32 {
     match encoder {
-        SvtAv1 | Avm => 1,
+        SvtAv1 | SvtAv2 | Avm => 1,
         #[cfg(feature = "vvenc")]
         Vvenc => (vvenc_cfg_cnt(qp) * VVENC_CFG_SIZE) as u32,
         #[cfg(not(feature = "vvenc"))]
@@ -2234,7 +2467,7 @@ fn form_tq_json(
 }
 
 #[cfg(feature = "vship")]
-fn write_tq_log(inp: &Path, work_dir: &Path, inf: &VidInf, metric_name: &str) {
+fn write_tq_log<const Q: bool>(inp: &Path, work_dir: &Path, inf: &VidInf, metric_name: &str) {
     let log_path = inp.with_extension("json");
     let chnks_path = work_dir.join("chunks.json");
     let fps = inf.fps_num as f32 / inf.fps_den as f32;
@@ -2243,7 +2476,7 @@ fn write_tq_log(inp: &Path, work_dir: &Path, inf: &VidInf, metric_name: &str) {
         return;
     };
     buf.extend_from_slice(&[0u8; 16]);
-    let (mut all_logs, tri) = parse_chunks(&buf);
+    let (mut all_logs, tri) = parse_chunks::<Q>(&buf);
     if all_logs.is_empty() {
         return;
     }
@@ -2299,25 +2532,47 @@ fn drain_go(
     unsafe { xav_svt_drain_go(worker_id, handle, d, v, tr.enced(), wr_dyn) }
 }
 
-fn svt_handle(conf: *mut EbSvtAv1EncConfiguration) -> *mut EbComponentType {
-    let mut handle: *mut EbComponentType = null_mut();
-    let ret = unsafe { svt_av1_enc_init_handle(&raw mut handle, conf) };
-    if ret != EB_ERROR_NONE {
-        cold_path();
-        fatal(format_args!("svt_av1_enc_init_handle failed: {ret}"));
-    }
-    handle
+macro_rules! make_svt_handle {
+    ($handle:ident, $defaults:ident, $conf:ty, $sz:ident, $new:ident, $del:ident) => {
+        fn $handle(conf: *mut $conf) -> *mut EbComponentType {
+            let mut handle: *mut EbComponentType = null_mut();
+            let ret = unsafe { $new(&raw mut handle, conf) };
+            if ret != EB_ERROR_NONE {
+                cold_path();
+                fatal(format_args!(concat!(stringify!($new), " failed: {}"), ret));
+            }
+            handle
+        }
+
+        fn $defaults() -> &'static [u8; $sz] {
+            static DEFAULTS: OnceLock<[u8; $sz]> = OnceLock::new();
+            DEFAULTS.get_or_init(|| {
+                let mut conf = unsafe { zeroed::<$conf>() };
+                let handle = $handle(&raw mut conf);
+                unsafe { $del(handle) };
+                unsafe { (&raw const conf).cast::<[u8; $sz]>().read() }
+            })
+        }
+    };
 }
 
-fn svt_defaults() -> &'static [u8; SVT_CONF_SIZE] {
-    static DEFAULTS: OnceLock<[u8; SVT_CONF_SIZE]> = OnceLock::new();
-    DEFAULTS.get_or_init(|| {
-        let mut conf = unsafe { zeroed::<EbSvtAv1EncConfiguration>() };
-        let handle = svt_handle(&raw mut conf);
-        unsafe { svt_av1_enc_deinit_handle(handle) };
-        unsafe { (&raw const conf).cast::<[u8; SVT_CONF_SIZE]>().read() }
-    })
-}
+make_svt_handle!(
+    svt_handle,
+    svt_defaults,
+    EbSvtAv1EncConfiguration,
+    SVT_CONF_SIZE,
+    svt_av1_enc_init_handle,
+    svt_av1_enc_deinit_handle
+);
+#[cfg(feature = "svtav2")]
+make_svt_handle!(
+    svt2_handle,
+    svt2_defaults,
+    SvtAv2EncConfiguration,
+    SVT2_CFG_SIZE,
+    svt_av2_enc_init_handle,
+    svt_av2_enc_deinit_handle
+);
 
 type BuildTmpl = fn(&VidInf, &str, &[&'static str], u32, u32, (i32, i32)) -> Vec<Arc<[u64]>>;
 
@@ -2332,6 +2587,8 @@ fn tmpl_alloc(words: usize) -> (Arc<[MaybeUninit<u64>]>, *mut u8) {
 }
 
 const SVT_WORDS: usize = SVT_CONF_SIZE / size_of::<u64>();
+#[cfg(feature = "svtav2")]
+const SVT2_WORDS: usize = SVT2_CFG_SIZE / size_of::<u64>();
 
 #[cold]
 #[inline(never)]
@@ -2357,6 +2614,10 @@ fn build_zoned(
 fn resolve_build_tmpl(encoder: Encoder) -> BuildTmpl {
     match encoder {
         SvtAv1 => build_svt_templates,
+        #[cfg(feature = "svtav2")]
+        SvtAv2 => build_svt2_templates,
+        #[cfg(not(feature = "svtav2"))]
+        SvtAv2 => assume_unreachable(),
         #[cfg(feature = "avm")]
         Avm => build_avm_templates,
         #[cfg(not(feature = "avm"))]
@@ -2376,75 +2637,118 @@ fn resolve_build_tmpl(encoder: Encoder) -> BuildTmpl {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn build_svt_templates(
-    inf: &VidInf,
-    params: &str,
-    zones: &[&'static str],
-    width: u32,
-    height: u32,
-    _: (i32, i32),
-) -> Vec<Arc<[u64]>> {
-    let (a, p) = tmpl_alloc(SVT_WORDS);
-    unsafe { copy_nonoverlapping(svt_defaults().as_ptr(), p, SVT_CONF_SIZE) };
-    set_svt_base(p.cast(), inf, params, width, height);
+macro_rules! make_build_svt {
+    ($name:ident, $words:ident, $sz:ident, $defaults:ident, $base:ident, $parse:ident) => {
+        #[cold]
+        #[inline(never)]
+        fn $name(
+            inf: &VidInf,
+            params: &str,
+            zones: &[&'static str],
+            width: u32,
+            height: u32,
+            _: (i32, i32),
+        ) -> Vec<Arc<[u64]>> {
+            let (a, p) = tmpl_alloc($words);
+            unsafe { copy_nonoverlapping($defaults().as_ptr(), p, $sz) };
+            $base(p.cast(), inf, params, width, height);
 
-    let mut v = Vec::with_capacity(zones.len() + 1);
-    v.push(unsafe { a.assume_init() });
-    for z in zones {
-        let (za, zp) = tmpl_alloc(SVT_WORDS);
-        unsafe { copy_nonoverlapping(p, zp, SVT_CONF_SIZE) };
-        parse_svt_params(zp.cast(), z);
-        v.push(unsafe { za.assume_init() });
-    }
-    v
+            let mut v = Vec::with_capacity(zones.len() + 1);
+            v.push(unsafe { a.assume_init() });
+            for z in zones {
+                let (za, zp) = tmpl_alloc($words);
+                unsafe { copy_nonoverlapping(p, zp, $sz) };
+                $parse(zp.cast(), z);
+                v.push(unsafe { za.assume_init() });
+            }
+            v
+        }
+    };
 }
 
-fn init_svt(cfg: &EncConfig) -> *mut EbComponentType {
-    let mut conf = MaybeUninit::<EbSvtAv1EncConfiguration>::uninit();
-    let handle = svt_handle(null_mut());
-    unsafe {
-        let t = cfg.tmpl.ptr;
-        copy_nonoverlapping(t, conf.as_mut_ptr().cast::<u8>(), SVT_CONF_SIZE);
-    }
-    let ret = unsafe { svt_av1_enc_set_parameter(handle, conf.as_mut_ptr()) };
-    if ret != EB_ERROR_NONE {
-        cold_path();
-        fatal(format_args!("svt_av1_enc_set_parameter failed: {ret}"));
-    }
-    let ret = unsafe { svt_av1_enc_init(handle) };
-    if ret != EB_ERROR_NONE {
-        cold_path();
-        fatal(format_args!("svt_av1_enc_init failed: {ret}"));
-    }
-    handle
+make_build_svt!(
+    build_svt_templates,
+    SVT_WORDS,
+    SVT_CONF_SIZE,
+    svt_defaults,
+    set_svt_base,
+    parse_svt_params
+);
+#[cfg(feature = "svtav2")]
+make_build_svt!(
+    build_svt2_templates,
+    SVT2_WORDS,
+    SVT2_CFG_SIZE,
+    svt2_defaults,
+    set_svt2_base,
+    parse_svt2_params
+);
+
+macro_rules! make_init_svt {
+    ($name:ident, $conf:ty, $sz:ident, $handle:ident, $set:ident, $init:ident $(, $crf:ident)?) => {
+        fn $name(cfg: &EncConfig) -> *mut EbComponentType {
+            let mut conf = MaybeUninit::<$conf>::uninit();
+            let handle = $handle(null_mut());
+            unsafe {
+                let t = cfg.tmpl.ptr;
+                copy_nonoverlapping(t, conf.as_mut_ptr().cast::<u8>(), $sz);
+                $($crf(conf.as_mut_ptr(), cfg.crf.unwrap_unchecked());)?
+            }
+            let ret = unsafe { $set(handle, conf.as_mut_ptr()) };
+            if ret != EB_ERROR_NONE {
+                cold_path();
+                fatal(format_args!(concat!(stringify!($set), " failed: {}"), ret));
+            }
+            let ret = unsafe { $init(handle) };
+            if ret != EB_ERROR_NONE {
+                cold_path();
+                fatal(format_args!(concat!(stringify!($init), " failed: {}"), ret));
+            }
+            handle
+        }
+    };
 }
 
+make_init_svt!(
+    init_svt,
+    EbSvtAv1EncConfiguration,
+    SVT_CONF_SIZE,
+    svt_handle,
+    svt_av1_enc_set_parameter,
+    svt_av1_enc_init
+);
 #[cfg(feature = "vship")]
-fn init_svt_crf(cfg: &EncConfig) -> *mut EbComponentType {
-    let mut conf = MaybeUninit::<EbSvtAv1EncConfiguration>::uninit();
-    let handle = svt_handle(null_mut());
-    unsafe {
-        let t = cfg.tmpl.ptr;
-        copy_nonoverlapping(t, conf.as_mut_ptr().cast::<u8>(), SVT_CONF_SIZE);
-        set_svt_crf(conf.as_mut_ptr(), cfg.crf.unwrap_unchecked());
-    }
-    let ret = unsafe { svt_av1_enc_set_parameter(handle, conf.as_mut_ptr()) };
-    if ret != EB_ERROR_NONE {
-        cold_path();
-        fatal(format_args!("svt_av1_enc_set_parameter failed: {ret}"));
-    }
-    let ret = unsafe { svt_av1_enc_init(handle) };
-    if ret != EB_ERROR_NONE {
-        cold_path();
-        fatal(format_args!("svt_av1_enc_init failed: {ret}"));
-    }
-    handle
-}
+make_init_svt!(
+    init_svt_crf,
+    EbSvtAv1EncConfiguration,
+    SVT_CONF_SIZE,
+    svt_handle,
+    svt_av1_enc_set_parameter,
+    svt_av1_enc_init,
+    set_svt_crf
+);
+#[cfg(feature = "svtav2")]
+make_init_svt!(
+    init_svt2,
+    SvtAv2EncConfiguration,
+    SVT2_CFG_SIZE,
+    svt2_handle,
+    svt_av2_enc_set_parameter,
+    svt_av2_enc_init
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_init_svt!(
+    init_svt2_crf,
+    SvtAv2EncConfiguration,
+    SVT2_CFG_SIZE,
+    svt2_handle,
+    svt_av2_enc_set_parameter,
+    svt_av2_enc_init,
+    set_svt2_crf
+);
 
 macro_rules! make_send_svt {
-    ($name:ident, $init:ident, $conv:expr) => {
+    ($name:ident, $init:ident, $send:ident, $go:ident, $conv:expr) => {
         fn $name(
             out: &mut dyn Write,
             yuv: &[u8],
@@ -2485,7 +2789,7 @@ macro_rules! make_send_svt {
                 crf_score,
             );
 
-            let st = drain_go(worker_id, handle, out, &tracker);
+            let st = $go(worker_id, handle, out, &tracker);
 
             let frame_sz = ctx.pipe.frame_sz;
             let mut src = yuv.as_ptr();
@@ -2495,11 +2799,12 @@ macro_rules! make_send_svt {
 
                 in_hdr.pts = i as i64;
 
-                let ret = unsafe { svt_av1_enc_send_picture(handle, &raw mut in_hdr) };
+                let ret = unsafe { $send(handle, &raw mut in_hdr) };
                 if ret != EB_ERROR_NONE {
                     cold_path();
                     fatal(format_args!(
-                        "svt_av1_enc_send_picture failed at frame {i}: {ret}"
+                        concat!(stringify!($send), " failed at frame {}: {}"),
+                        i, ret
                     ));
                 }
                 drain_poke(st);
@@ -2513,21 +2818,29 @@ macro_rules! make_send_svt {
 make_send_svt!(
     send_svt_conv,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
 );
 make_send_svt!(
     send_svt_conv_rem,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
 );
 make_send_svt!(
     send_svt_unpack,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
 );
 make_send_svt!(
     send_svt_unpack_rem,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
         xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
     }
@@ -2535,11 +2848,15 @@ make_send_svt!(
 make_send_svt!(
     send_svt_nv12,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b(s, d, p)
 );
 make_send_svt!(
     send_svt_nv12_rem,
     init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b_rem(s, d, p)
 );
 
@@ -2547,30 +2864,38 @@ make_send_svt!(
 make_send_svt!(
     send_svt_crf,
     init_svt_crf,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
 );
 #[cfg(feature = "vship")]
 make_send_svt!(
     send_svt_crf_rem,
     init_svt_crf,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
 );
 #[cfg(feature = "vship")]
 make_send_svt!(
     send_svt_crf_unpack,
     init_svt_crf,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
 );
 #[cfg(feature = "vship")]
 make_send_svt!(
     send_svt_crf_unpack_rem,
     init_svt_crf,
+    svt_av1_enc_send_picture,
+    drain_go,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
         xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
     }
 );
 macro_rules! make_enc_svt {
-    ($name:ident, $send:ident) => {
+    ($name:ident, $send:ident, $fin:ident) => {
         fn $name(
             yuv: &mut Vec<u8>,
             out: &mut dyn Write,
@@ -2581,14 +2906,14 @@ macro_rules! make_enc_svt {
         ) -> u64 {
             let (handle, tracker) = $send(out, yuv, cfg, ctx, sc, track);
             yuv.clear();
-            finish_svt(handle, track.worker_id, &tracker)
+            $fin(handle, track.worker_id, &tracker)
         }
     };
 }
 
 #[cfg(feature = "vship")]
 macro_rules! make_enc_svt_tq {
-    ($name:ident, $send:ident) => {
+    ($name:ident, $send:ident, $fin:ident) => {
         fn $name(
             yuv: &mut Vec<u8>,
             out: &mut dyn Write,
@@ -2598,28 +2923,551 @@ macro_rules! make_enc_svt_tq {
             track: &EncTrack,
         ) -> u64 {
             let (handle, tracker) = $send(out, yuv.as_slice(), cfg, ctx, sc, track);
-            finish_svt(handle, track.worker_id, &tracker)
+            $fin(handle, track.worker_id, &tracker)
         }
     };
 }
 
-make_enc_svt!(enc_svt_drop, send_svt_conv);
-make_enc_svt!(enc_svt_drop_rem, send_svt_conv_rem);
-make_enc_svt!(enc_svt_unpack_drop, send_svt_unpack);
-make_enc_svt!(enc_svt_unpack_drop_rem, send_svt_unpack_rem);
-make_enc_svt!(enc_svt_nv12_drop, send_svt_nv12);
-make_enc_svt!(enc_svt_nv12_drop_rem, send_svt_nv12_rem);
+make_enc_svt!(enc_svt_drop, send_svt_conv, finish_svt);
+make_enc_svt!(enc_svt_drop_rem, send_svt_conv_rem, finish_svt);
+make_enc_svt!(enc_svt_unpack_drop, send_svt_unpack, finish_svt);
+make_enc_svt!(enc_svt_unpack_drop_rem, send_svt_unpack_rem, finish_svt);
+make_enc_svt!(enc_svt_nv12_drop, send_svt_nv12, finish_svt);
+make_enc_svt!(enc_svt_nv12_drop_rem, send_svt_nv12_rem, finish_svt);
 
 #[cfg(feature = "vship")]
-make_enc_svt_tq!(enc_svt_lib, send_svt_crf);
+make_enc_svt_tq!(enc_svt_lib, send_svt_crf, finish_svt);
 #[cfg(feature = "vship")]
-make_enc_svt_tq!(enc_svt_lib_rem, send_svt_crf_rem);
+make_enc_svt_tq!(enc_svt_lib_rem, send_svt_crf_rem, finish_svt);
 #[cfg(feature = "vship")]
-make_enc_svt_tq!(enc_svt_lib_unpack, send_svt_crf_unpack);
+make_enc_svt_tq!(enc_svt_lib_unpack, send_svt_crf_unpack, finish_svt);
 #[cfg(feature = "vship")]
-make_enc_svt_tq!(enc_svt_lib_unpack_rem, send_svt_crf_unpack_rem);
+make_enc_svt_tq!(enc_svt_lib_unpack_rem, send_svt_crf_unpack_rem, finish_svt);
 
-fn enc_svt_direct(
+macro_rules! make_enc_svt_direct {
+    ($name:ident, $init:ident, $send:ident, $go:ident, $fin:ident) => {
+        fn $name(
+            yuv: &mut Vec<u8>,
+            out: &mut dyn Write,
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            _sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> u64 {
+            let &EncTrack {
+                worker_id,
+                track_frames,
+                crf_score,
+            } = track;
+            let handle = $init(cfg);
+
+            let mut io_fmt = EbSvtIOFormat {
+                luma: null_mut(),
+                cb: null_mut(),
+                cr: null_mut(),
+                y_stride: ctx.pipe.final_w as u32,
+                cb_stride: ctx.pipe.half_w as u32,
+                cr_stride: ctx.pipe.half_w as u32,
+            };
+            let io_ptr = &raw mut io_fmt;
+
+            let mut in_hdr = unsafe { zeroed::<EbBufferHeaderType>() };
+            in_hdr.size = size_of::<EbBufferHeaderType>() as u32;
+            in_hdr.p_buffer = io_ptr.cast::<u8>();
+            in_hdr.n_filled_len = ctx.pipe.enc.frame_sz as u32;
+            in_hdr.n_alloc_len = in_hdr.n_filled_len;
+
+            let tracker = Tracker::new(
+                ctx.prog,
+                worker_id,
+                cfg.chnk_idx,
+                cfg.frames,
+                track_frames,
+                crf_score,
+            );
+
+            let st = $go(worker_id, handle, out, &tracker);
+
+            let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
+            let frame_sz = ctx.pipe.frame_sz;
+            let mut src = yuv.as_ptr().cast_mut();
+            for i in 0..cfg.frames {
+                unsafe {
+                    (*io_ptr).luma = src;
+                    (*io_ptr).cb = src.add(y_sz);
+                    (*io_ptr).cr = src.add(cr_off);
+                    src = src.add(frame_sz);
+                }
+
+                in_hdr.pts = i as i64;
+
+                let ret = unsafe { $send(handle, &raw mut in_hdr) };
+                if ret != EB_ERROR_NONE {
+                    cold_path();
+                    fatal(format_args!(
+                        concat!(stringify!($send), " failed at frame {}: {}"),
+                        i, ret
+                    ));
+                }
+                drain_poke(st);
+            }
+            yuv.clear();
+
+            $fin(handle, worker_id, &tracker)
+        }
+    };
+}
+
+make_enc_svt_direct!(
+    enc_svt_direct,
+    init_svt,
+    svt_av1_enc_send_picture,
+    drain_go,
+    finish_svt
+);
+
+macro_rules! make_finish_svt {
+    ($name:ident, $send:ident, $deinit:ident, $del:ident) => {
+        fn $name(handle: *mut EbComponentType, worker_id: usize, tracker: &Tracker) -> u64 {
+            let mut eos = unsafe { zeroed::<EbBufferHeaderType>() };
+            eos.flags = EB_BUFFERFLAG_EOS;
+            unsafe { $send(handle, &raw mut eos) };
+
+            let sz = unsafe { xav_svt_drain_wait(worker_id) };
+
+            tracker.finish();
+
+            unsafe {
+                $deinit(handle);
+                $del(handle);
+            }
+            sz
+        }
+    };
+}
+
+make_finish_svt!(
+    finish_svt,
+    svt_av1_enc_send_picture,
+    svt_av1_enc_deinit,
+    svt_av1_enc_deinit_handle
+);
+
+#[cfg(feature = "svtav2")]
+unsafe extern "C" {
+    fn xav_svt2_drain_go(
+        worker_id: usize,
+        handle: *mut EbComponentType,
+        d: usize,
+        v: usize,
+        enced: *mut usize,
+        wr: unsafe extern "C" fn(*mut u8, *const u8, usize),
+    ) -> *mut u8;
+}
+
+#[cfg(feature = "svtav2")]
+fn drain2_go(
+    worker_id: usize,
+    handle: *mut EbComponentType,
+    out: &mut dyn Write,
+    tr: &Tracker,
+) -> *mut u8 {
+    let (d, v) = unsafe { transmute::<*mut dyn Write, (usize, usize)>(out) };
+    unsafe { xav_svt2_drain_go(worker_id, handle, d, v, tr.enced(), wr_dyn) }
+}
+
+// --lp 2+: own kernel threads; packets drained async as svt-av1
+#[cfg(feature = "svtav2")]
+make_finish_svt!(
+    finish_svt2,
+    svt_av2_enc_send_picture,
+    svt_av2_enc_deinit,
+    svt_av2_enc_deinit_handle
+);
+
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_conv,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_conv_rem,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_unpack,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_unpack_rem,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
+        xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
+    }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_nv12,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b(s, d, p)
+);
+#[cfg(feature = "svtav2")]
+make_send_svt!(
+    send_svt2_nv12_rem,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b_rem(s, d, p)
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt!(
+    send_svt2_crf,
+    init_svt2_crf,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt!(
+    send_svt2_crf_rem,
+    init_svt2_crf,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt!(
+    send_svt2_crf_unpack,
+    init_svt2_crf,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt!(
+    send_svt2_crf_unpack_rem,
+    init_svt2_crf,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
+        xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
+    }
+);
+
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_drop, send_svt2_conv, finish_svt2);
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_drop_rem, send_svt2_conv_rem, finish_svt2);
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_unpack_drop, send_svt2_unpack, finish_svt2);
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_unpack_drop_rem, send_svt2_unpack_rem, finish_svt2);
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_nv12_drop, send_svt2_nv12, finish_svt2);
+#[cfg(feature = "svtav2")]
+make_enc_svt!(enc_svt2_nv12_drop_rem, send_svt2_nv12_rem, finish_svt2);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt_tq!(enc_svt2_lib, send_svt2_crf, finish_svt2);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt_tq!(enc_svt2_lib_rem, send_svt2_crf_rem, finish_svt2);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt_tq!(enc_svt2_lib_unpack, send_svt2_crf_unpack, finish_svt2);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt_tq!(
+    enc_svt2_lib_unpack_rem,
+    send_svt2_crf_unpack_rem,
+    finish_svt2
+);
+#[cfg(feature = "svtav2")]
+make_enc_svt_direct!(
+    enc_svt2_direct,
+    init_svt2,
+    svt_av2_enc_send_picture,
+    drain2_go,
+    finish_svt2
+);
+
+// --lp 1 runs kernels inside send on worker; get only pops; no drain thread
+// a packet = tds + hidden frames + 1 shown; empty implicit one shows a hidden frame
+#[cfg(feature = "svtav2")]
+#[inline]
+fn svt2_take(
+    mut pkt: *mut EbBufferHeaderType,
+    out: &mut dyn Write,
+    tr: &Tracker,
+    done: &mut usize,
+) -> (u64, u32) {
+    let p = unsafe { &*pkt };
+    let (n, f) = (p.n_filled_len, p.flags);
+    if n != 0 {
+        _ = out.write_all(unsafe { from_raw_parts(p.p_buffer, n as usize) });
+        *done += 1;
+        tr.set(*done);
+    } else if f & SVT_BUFFERFLAG_IMPLICIT_FRAME != 0 {
+        *done += 1;
+        tr.set(*done);
+    }
+    unsafe { svt_av2_enc_release_out_buffer(&raw mut pkt) };
+    (u64::from(n), f)
+}
+
+#[cfg(feature = "svtav2")]
+#[inline]
+fn svt2_pull(
+    handle: *mut EbComponentType,
+    out: &mut dyn Write,
+    tr: &Tracker,
+    done: &mut usize,
+) -> u64 {
+    let mut sz = 0;
+    loop {
+        let mut pkt: *mut EbBufferHeaderType = null_mut();
+        if unsafe { svt_av2_enc_get_packet(handle, &raw mut pkt, 0) } == SVT_NO_ERROR_EMPTY_QUEUE {
+            return sz;
+        }
+        sz += svt2_take(pkt, out, tr, done).0;
+    }
+}
+
+// eos send runs kernels to end; every get pops a packet; last is eos
+#[cfg(feature = "svtav2")]
+fn finish_svt2_st(
+    handle: *mut EbComponentType,
+    out: &mut dyn Write,
+    tr: &Tracker,
+    done: &mut usize,
+) -> u64 {
+    let mut eos = unsafe { zeroed::<EbBufferHeaderType>() };
+    eos.flags = EB_BUFFERFLAG_EOS;
+    unsafe { svt_av2_enc_send_picture(handle, &raw mut eos) };
+
+    let mut sz = 0;
+    loop {
+        let mut pkt: *mut EbBufferHeaderType = null_mut();
+        unsafe { svt_av2_enc_get_packet(handle, &raw mut pkt, 1) };
+        let (n, f) = svt2_take(pkt, out, tr, done);
+        sz += n;
+        if f & EB_BUFFERFLAG_EOS != 0 {
+            break;
+        }
+    }
+
+    tr.finish();
+
+    unsafe {
+        svt_av2_enc_deinit(handle);
+        svt_av2_enc_deinit_handle(handle);
+    }
+    sz
+}
+
+#[cfg(feature = "svtav2")]
+macro_rules! make_send_svt2_st {
+    ($name:ident, $init:ident, $conv:expr) => {
+        fn $name(
+            out: &mut dyn Write,
+            yuv: &[u8],
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> (*mut EbComponentType, Tracker, usize, u64) {
+            let &EncTrack {
+                worker_id,
+                track_frames,
+                crf_score,
+            } = track;
+            let handle = $init(cfg);
+
+            let mut io_fmt = EbSvtIOFormat {
+                luma: sc.conv.as_mut_ptr(),
+                cb: unsafe { sc.conv.as_mut_ptr().add(ctx.pipe.enc.y_sz) },
+                cr: unsafe { sc.conv.as_mut_ptr().add(ctx.pipe.enc.cr_off) },
+                y_stride: ctx.pipe.final_w as u32,
+                cb_stride: ctx.pipe.half_w as u32,
+                cr_stride: ctx.pipe.half_w as u32,
+            };
+            let io_ptr = &raw mut io_fmt;
+
+            let mut in_hdr = unsafe { zeroed::<EbBufferHeaderType>() };
+            in_hdr.size = size_of::<EbBufferHeaderType>() as u32;
+            in_hdr.p_buffer = io_ptr.cast::<u8>();
+            in_hdr.n_filled_len = ctx.pipe.enc.frame_sz as u32;
+            in_hdr.n_alloc_len = in_hdr.n_filled_len;
+
+            let tracker = Tracker::new(
+                ctx.prog,
+                worker_id,
+                cfg.chnk_idx,
+                cfg.frames,
+                track_frames,
+                crf_score,
+            );
+            let mut done = 0;
+            let mut sz = 0;
+
+            let frame_sz = ctx.pipe.frame_sz;
+            let mut src = yuv.as_ptr();
+            for i in 0..cfg.frames {
+                ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
+                src = unsafe { src.add(frame_sz) };
+
+                in_hdr.pts = i as i64;
+
+                let ret = unsafe { svt_av2_enc_send_picture(handle, &raw mut in_hdr) };
+                if ret != EB_ERROR_NONE {
+                    cold_path();
+                    fatal(format_args!(
+                        "svt_av2_enc_send_picture failed at frame {i}: {ret}"
+                    ));
+                }
+                sz += svt2_pull(handle, out, &tracker, &mut done);
+            }
+
+            (handle, tracker, done, sz)
+        }
+    };
+}
+
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_conv,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_conv_rem,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_unpack,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_unpack_rem,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
+        xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
+    }
+);
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_nv12,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b(s, d, p)
+);
+#[cfg(feature = "svtav2")]
+make_send_svt2_st!(
+    send_svt2_st_nv12_rem,
+    init_svt2,
+    |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b_rem(s, d, p)
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt2_st!(
+    send_svt2_st_crf,
+    init_svt2_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt2_st!(
+    send_svt2_st_crf_rem,
+    init_svt2_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt2_st!(
+    send_svt2_st_crf_unpack,
+    init_svt2_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
+);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_send_svt2_st!(
+    send_svt2_st_crf_unpack_rem,
+    init_svt2_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
+        xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
+    }
+);
+
+#[cfg(feature = "svtav2")]
+macro_rules! make_enc_svt2_st {
+    ($name:ident, $send:ident) => {
+        fn $name(
+            yuv: &mut Vec<u8>,
+            out: &mut dyn Write,
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> u64 {
+            let (handle, tracker, mut done, sz) = $send(out, yuv, cfg, ctx, sc, track);
+            yuv.clear();
+            sz + finish_svt2_st(handle, out, &tracker, &mut done)
+        }
+    };
+}
+
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+macro_rules! make_enc_svt2_st_tq {
+    ($name:ident, $send:ident) => {
+        fn $name(
+            yuv: &mut Vec<u8>,
+            out: &mut dyn Write,
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> u64 {
+            let (handle, tracker, mut done, sz) = $send(out, yuv.as_slice(), cfg, ctx, sc, track);
+            sz + finish_svt2_st(handle, out, &tracker, &mut done)
+        }
+    };
+}
+
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_drop, send_svt2_st_conv);
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_drop_rem, send_svt2_st_conv_rem);
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_unpack_drop, send_svt2_st_unpack);
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_unpack_drop_rem, send_svt2_st_unpack_rem);
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_nv12_drop, send_svt2_st_nv12);
+#[cfg(feature = "svtav2")]
+make_enc_svt2_st!(enc_svt2_st_nv12_drop_rem, send_svt2_st_nv12_rem);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt2_st_tq!(enc_svt2_st_lib, send_svt2_st_crf);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt2_st_tq!(enc_svt2_st_lib_rem, send_svt2_st_crf_rem);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt2_st_tq!(enc_svt2_st_lib_unpack, send_svt2_st_crf_unpack);
+#[cfg(all(feature = "svtav2", feature = "vship"))]
+make_enc_svt2_st_tq!(enc_svt2_st_lib_unpack_rem, send_svt2_st_crf_unpack_rem);
+
+#[cfg(feature = "svtav2")]
+fn enc_svt2_st_direct(
     yuv: &mut Vec<u8>,
     out: &mut dyn Write,
     cfg: &EncConfig,
@@ -2632,7 +3480,7 @@ fn enc_svt_direct(
         track_frames,
         crf_score,
     } = track;
-    let handle = init_svt(cfg);
+    let handle = init_svt2(cfg);
 
     let mut io_fmt = EbSvtIOFormat {
         luma: null_mut(),
@@ -2658,8 +3506,8 @@ fn enc_svt_direct(
         track_frames,
         crf_score,
     );
-
-    let st = drain_go(worker_id, handle, out, &tracker);
+    let mut done = 0;
+    let mut sz = 0;
 
     let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
     let frame_sz = ctx.pipe.frame_sz;
@@ -2674,34 +3522,18 @@ fn enc_svt_direct(
 
         in_hdr.pts = i as i64;
 
-        let ret = unsafe { svt_av1_enc_send_picture(handle, &raw mut in_hdr) };
+        let ret = unsafe { svt_av2_enc_send_picture(handle, &raw mut in_hdr) };
         if ret != EB_ERROR_NONE {
             cold_path();
             fatal(format_args!(
-                "svt_av1_enc_send_picture failed at frame {i}: {ret}"
+                "svt_av2_enc_send_picture failed at frame {i}: {ret}"
             ));
         }
-        drain_poke(st);
+        sz += svt2_pull(handle, out, &tracker, &mut done);
     }
     yuv.clear();
 
-    finish_svt(handle, worker_id, &tracker)
-}
-
-fn finish_svt(handle: *mut EbComponentType, worker_id: usize, tracker: &Tracker) -> u64 {
-    let mut eos = unsafe { zeroed::<EbBufferHeaderType>() };
-    eos.flags = EB_BUFFERFLAG_EOS;
-    unsafe { svt_av1_enc_send_picture(handle, &raw mut eos) };
-
-    let sz = unsafe { xav_svt_drain_wait(worker_id) };
-
-    tracker.finish();
-
-    unsafe {
-        svt_av1_enc_deinit(handle);
-        svt_av1_enc_deinit_handle(handle);
-    }
-    sz
+    sz + finish_svt2_st(handle, out, &tracker, &mut done)
 }
 
 #[cfg(feature = "avm")]
@@ -2761,7 +3593,8 @@ fn assemble_avm_tmpl(
 }
 
 #[cfg(feature = "avm")]
-fn init_avm(cfg: &EncConfig, ec: *mut AvmCodecCtx) {
+#[inline(always)]
+fn open_avm(cfg: &EncConfig, ec: *mut AvmCodecCtx) -> (AvmTmpl, *const u8) {
     let t = unsafe { cfg.tmpl.ptr };
     let mut conf = unsafe { t.cast::<AvmCodecEncCfg>().read_unaligned() };
     conf.g_limit = cfg.frames as u32;
@@ -2769,7 +3602,20 @@ fn init_avm(cfg: &EncConfig, ec: *mut AvmCodecCtx) {
     let hdr = unsafe { t.add(AVM_CFG_SIZE).cast::<AvmTmpl>().read_unaligned() };
 
     avm_init(&conf, ec);
-    avm_blit(ec, hdr, unsafe { t.add(AVM_TMPL_HDR) });
+    (hdr, unsafe { t.add(AVM_TMPL_HDR) })
+}
+
+#[cfg(feature = "avm")]
+fn init_avm(cfg: &EncConfig, ec: *mut AvmCodecCtx) {
+    let (hdr, extra) = open_avm(cfg, ec);
+    avm_blit(ec, hdr, extra);
+}
+
+// probe qindex retriggers `update_extra_cfg` in place of color range
+#[cfg(all(feature = "avm", feature = "vship"))]
+fn init_avm_crf(cfg: &EncConfig, ec: *mut AvmCodecCtx) {
+    let (hdr, extra) = open_avm(cfg, ec);
+    avm_blit_qp(ec, hdr, extra, unsafe { cfg.crf.unwrap_unchecked() } as i32);
 }
 
 #[cfg(feature = "avm")]
@@ -2817,7 +3663,7 @@ fn drain_avm_packets(
 
 #[cfg(feature = "avm")]
 macro_rules! make_send_avm {
-    ($name:ident, $conv:expr) => {
+    ($name:ident, $init:ident, $conv:expr) => {
         fn $name(
             ec: *mut AvmCodecCtx,
             out: &mut dyn Write,
@@ -2832,7 +3678,7 @@ macro_rules! make_send_avm {
                 track_frames,
                 crf_score,
             } = track;
-            init_avm(cfg, ec);
+            $init(cfg, ec);
 
             let mut img = avm_img(cfg, ctx.pipe);
             img.planes = [
@@ -2876,32 +3722,67 @@ macro_rules! make_send_avm {
 #[cfg(feature = "avm")]
 make_send_avm!(
     send_avm_conv,
+    init_avm,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
 );
 #[cfg(feature = "avm")]
 make_send_avm!(
     send_avm_conv_rem,
+    init_avm,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
 );
 #[cfg(feature = "avm")]
 make_send_avm!(
     send_avm_unpack,
+    init_avm,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
 );
 #[cfg(feature = "avm")]
 make_send_avm!(
     send_avm_unpack_rem,
+    init_avm,
     |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
         xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
     }
 );
 #[cfg(feature = "avm")]
-make_send_avm!(send_avm_nv12, |s: *const u8, d: *mut u8, p: &Pipeline| {
-    nv12_10b(s, d, p);
-});
+make_send_avm!(
+    send_avm_nv12,
+    init_avm,
+    |s: *const u8, d: *mut u8, p: &Pipeline| {
+        nv12_10b(s, d, p);
+    }
+);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_send_avm!(
+    send_avm_crf,
+    init_avm_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b(s, d, p.conv_iters) }
+);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_send_avm!(
+    send_avm_crf_rem,
+    init_avm_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_conv_10b_rem(s, d, p.frame_sz) }
+);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_send_avm!(
+    send_avm_crf_unpack,
+    init_avm_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe { xav_unpack_10b(s, d, p.unpack_iters) }
+);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_send_avm!(
+    send_avm_crf_unpack_rem,
+    init_avm_crf,
+    |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
+        xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
+    }
+);
 #[cfg(feature = "avm")]
 make_send_avm!(
     send_avm_nv12_rem,
+    init_avm,
     |s: *const u8, d: *mut u8, p: &Pipeline| nv12_10b_rem(s, d, p)
 );
 
@@ -2937,6 +3818,34 @@ make_enc_avm!(enc_avm_unpack_rem, send_avm_unpack_rem);
 make_enc_avm!(enc_avm_nv12, send_avm_nv12);
 #[cfg(feature = "avm")]
 make_enc_avm!(enc_avm_nv12_rem, send_avm_nv12_rem);
+
+#[cfg(all(feature = "avm", feature = "vship"))]
+macro_rules! make_enc_avm_tq {
+    ($name:ident, $send:ident) => {
+        fn $name(
+            yuv: &mut Vec<u8>,
+            out: &mut dyn Write,
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> u64 {
+            let mut ec = MaybeUninit::<AvmCodecCtx>::uninit();
+            let ecp = ec.as_mut_ptr();
+            let (tracker, mut done, sz) = $send(ecp, out, yuv.as_slice(), cfg, ctx, sc, track);
+            sz + finish_avm(ecp, out, &tracker, &mut done)
+        }
+    };
+}
+
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_enc_avm_tq!(enc_avm_lib, send_avm_crf);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_enc_avm_tq!(enc_avm_lib_rem, send_avm_crf_rem);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_enc_avm_tq!(enc_avm_lib_unpack, send_avm_crf_unpack);
+#[cfg(all(feature = "avm", feature = "vship"))]
+make_enc_avm_tq!(enc_avm_lib_unpack_rem, send_avm_crf_unpack_rem);
 
 #[cfg(feature = "avm")]
 fn enc_avm_direct(
@@ -4116,6 +5025,7 @@ pub mod test_access {
                 ),
                 inf,
                 pipe,
+                &tmpls,
             ),
             tmpl: tmpls[0].as_ptr().cast(),
             tmpls: &tmpls,

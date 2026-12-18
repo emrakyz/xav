@@ -7,8 +7,8 @@ pub const MAX_QP_VALUE: u32 = 63;
 #[cfg(any(feature = "vship", test))]
 pub const SVT_AV1_RC_MODE_CQP_OR_CRF: u8 = 0;
 
-const MAX_TEMPORAL_LAYERS: usize = 6;
-const FRAME_UPDATE_TYPES: usize = 7;
+pub const MAX_TEMPORAL_LAYERS: usize = 6;
+pub const FRAME_UPDATE_TYPES: usize = 7;
 
 #[repr(C)]
 pub struct EbComponentType {
@@ -80,13 +80,13 @@ pub struct ContentLightLevel {
 }
 
 #[repr(C)]
-struct FixedBuf {
+pub struct FixedBuf {
     buf: *mut c_void,
     sz: u64,
 }
 
 #[repr(C)]
-struct FrameScaleEvts {
+pub struct FrameScaleEvts {
     evt_num: u32,
     start_frame_nums: *mut u64,
     resize_kf_denoms: *mut u32,
@@ -95,7 +95,7 @@ struct FrameScaleEvts {
 
 #[repr(C)]
 #[allow(clippy::struct_field_names)]
-struct SFramePositions {
+pub struct SFramePositions {
     sframe_num: u32,
     sframe_posis: *mut u64,
     sframe_qp_num: u32,

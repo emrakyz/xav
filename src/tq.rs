@@ -8,6 +8,8 @@ use core::{
 
 #[cfg(any(feature = "x264", feature = "x265"))]
 use crate::annexb::{AnnexbDec, PAD};
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+use crate::dav2d::Dav2dDec;
 #[cfg(feature = "x264")]
 use crate::ffms::AV_CODEC_ID_H264;
 #[cfg(feature = "x265")]
@@ -29,6 +31,8 @@ use crate::{
 
 pub struct ProbeDec {
     dav1d: Option<Dav1dDec>,
+    #[cfg(any(feature = "avm", feature = "svtav2"))]
+    dav2d: Option<Dav2dDec>,
     #[cfg(feature = "vvenc")]
     vvdec: Option<VvdecDec>,
     #[cfg(any(feature = "x264", feature = "x265"))]
@@ -38,6 +42,20 @@ pub struct ProbeDec {
 pub fn make_dav1d(threads: i32, w: u32, h: u32) -> ProbeDec {
     ProbeDec {
         dav1d: Some(Dav1dDec::new(threads, w, h).unwrap_or_else(|e| fatal(e))),
+        #[cfg(any(feature = "avm", feature = "svtav2"))]
+        dav2d: None,
+        #[cfg(feature = "vvenc")]
+        vvdec: None,
+        #[cfg(any(feature = "x264", feature = "x265"))]
+        annexb: None,
+    }
+}
+
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+pub fn make_dav2d(threads: i32, w: u32, h: u32) -> ProbeDec {
+    ProbeDec {
+        dav1d: None,
+        dav2d: Some(Dav2dDec::new(threads, w, h).unwrap_or_else(|e| fatal(e))),
         #[cfg(feature = "vvenc")]
         vvdec: None,
         #[cfg(any(feature = "x264", feature = "x265"))]
@@ -49,6 +67,8 @@ pub fn make_dav1d(threads: i32, w: u32, h: u32) -> ProbeDec {
 pub fn make_vvdec(threads: i32, _: u32, _: u32) -> ProbeDec {
     ProbeDec {
         dav1d: None,
+        #[cfg(any(feature = "avm", feature = "svtav2"))]
+        dav2d: None,
         vvdec: Some(VvdecDec::new(threads).unwrap_or_else(|e| fatal(e))),
         #[cfg(any(feature = "x264", feature = "x265"))]
         annexb: None,
@@ -59,6 +79,8 @@ pub fn make_vvdec(threads: i32, _: u32, _: u32) -> ProbeDec {
 fn make_annexb(threads: i32, id: c_int, name: &'static CStr) -> ProbeDec {
     ProbeDec {
         dav1d: None,
+        #[cfg(any(feature = "avm", feature = "svtav2"))]
+        dav2d: None,
         #[cfg(feature = "vvenc")]
         vvdec: None,
         annexb: Some(AnnexbDec::new(threads, id, name).unwrap_or_else(|e| fatal(e))),
@@ -77,6 +99,12 @@ pub fn make_avc(threads: i32, _: u32, _: u32) -> ProbeDec {
 
 pub fn prep_dav1d(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
     unsafe { d.dav1d.as_mut().unwrap_unchecked() }.load(&pkg.probe, pkg.frame_cnt);
+    pkg.probe.len() as u64
+}
+
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+pub fn prep_dav2d(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
+    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.load(&pkg.probe, pkg.frame_cnt);
     pkg.probe.len() as u64
 }
 
@@ -106,6 +134,16 @@ fn frame_dav1d(d: &mut ProbeDec) -> [*const u8; 3] {
 
 const fn strides_dav1d(d: &ProbeDec) -> [i64; 3] {
     unsafe { d.dav1d.as_ref().unwrap_unchecked() }.strides()
+}
+
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+fn frame_dav2d(d: &mut ProbeDec) -> [*const u8; 3] {
+    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.dec_next()
+}
+
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+const fn strides_dav2d(d: &ProbeDec) -> [i64; 3] {
+    unsafe { d.dav2d.as_ref().unwrap_unchecked() }.strides()
 }
 
 #[cfg(feature = "vvenc")]
@@ -456,6 +494,37 @@ make_metric_shapes!(
     calc_cvvdp_8b_dav1d,
     calc_cvvdp_10b_dav1d,
     calc_cvvdp_rem_dav1d
+);
+
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+make_metric_shapes!(
+    comp_ssimu2,
+    false,
+    frame_dav2d,
+    strides_dav2d,
+    calc_ssimu2_8b_dav2d,
+    calc_ssimu2_10b_dav2d,
+    calc_ssimu2_rem_dav2d
+);
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+make_metric_shapes!(
+    comp_butter,
+    false,
+    frame_dav2d,
+    strides_dav2d,
+    calc_butter_8b_dav2d,
+    calc_butter_10b_dav2d,
+    calc_butter_rem_dav2d
+);
+#[cfg(any(feature = "avm", feature = "svtav2"))]
+make_metric_shapes!(
+    comp_cvvdp,
+    true,
+    frame_dav2d,
+    strides_dav2d,
+    calc_cvvdp_8b_dav2d,
+    calc_cvvdp_10b_dav2d,
+    calc_cvvdp_rem_dav2d
 );
 
 #[cfg(feature = "vvenc")]

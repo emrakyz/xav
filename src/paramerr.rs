@@ -2,6 +2,8 @@ use core::fmt::Arguments;
 
 #[cfg(feature = "avm")]
 use crate::avmerr::val as avm_val;
+#[cfg(feature = "svtav2")]
+use crate::svt2err::val as svt2_val;
 #[cfg(feature = "vvenc")]
 use crate::vvencerr::val as vvenc_val;
 #[cfg(feature = "x264")]
@@ -9,7 +11,7 @@ use crate::x264err::val as x264_val;
 #[cfg(feature = "x265")]
 use crate::x265err::val as x265_val;
 use crate::{
-    encoder::Encoder::{self, Avm, SvtAv1, Vvenc, X264, X265},
+    encoder::Encoder::{self, Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
     error::Xerr,
     svterr::val as svt_val,
     util::{C, N, R, W, Y},
@@ -133,6 +135,10 @@ pub fn chk_deblock(key: &str, val: &str) -> Result<(), Xerr> {
 pub fn val(enc: Encoder, params: &str) -> Result<(), Xerr> {
     match enc {
         SvtAv1 => svt_val(params),
+        #[cfg(feature = "svtav2")]
+        SvtAv2 => svt2_val(params),
+        #[cfg(not(feature = "svtav2"))]
+        SvtAv2 => Ok(()),
         #[cfg(feature = "vvenc")]
         Vvenc => vvenc_val(params),
         #[cfg(not(feature = "vvenc"))]

@@ -36,6 +36,7 @@ $TOOLS = [ordered]@{
     rustup       = 'https://static.rust-lang.org/rustup/archive/{0}/x86_64-pc-windows-msvc/rustup-init.exe', ''
 }
 $UPDATE = $false
+$LLVM_EXES = -split 'clang clang++ lld-link llvm-ar llvm-lib llvm-nm llvm-ranlib llvm-strip llvm-rc llvm-mt llvm-profdata llvm-strings llvm-objcopy llvm-objdump llvm-dlltool llvm-readobj llvm-link opt'
 
 # newest version that has its file from project release feed, folder listing or version file (it's rate limited, no api)
 function latest($name) {
@@ -87,6 +88,7 @@ function stage($name, $new, $fill) {
 }
 
 function install_deps {
+    if ((Test-Path "${OPT}/llvm") -and ($LLVM_EXES | Where-Object { !(Test-Path "${OPT}/llvm/bin/${_}.exe") })) { Remove-Item -Recurse -Force "${OPT}/llvm" }
     foreach ($i in $TOOLS.Keys) {
         stage $i { latest $i } {
             param($d, $ver)
@@ -99,7 +101,7 @@ function install_deps {
                 # only what the build runs; windows' tar, msys' globs its arguments
                 '\.zst$' {
                     $top = (Split-Path -Leaf $url) -replace '\.tar\.zst$'
-                    $take = (-split 'clang clang++ lld-link llvm-ar llvm-lib llvm-nm llvm-ranlib llvm-strip llvm-rc llvm-mt llvm-profdata llvm-strings llvm-objcopy llvm-objdump llvm-dlltool llvm-readobj').ForEach{ "${top}/bin/${_}.exe" }
+                    $take = $LLVM_EXES.ForEach{ "${top}/bin/${_}.exe" }
                     zstd -dc --long=30 $file | & "${env:SystemRoot}\System32\tar.exe" -xf - -C $d --strip-components 1 @take "${top}/lib/clang"
                 }
                 # administrative install; unpacks, installs nothing
@@ -338,6 +340,8 @@ function cleanup_existing {
         'FFmpeg'           = 'install/lib/avcodec.lib'
         'opus'             = 'install/lib/opus.lib'
         'SVT-AV1'          = 'Bin/Release/SvtAv1Enc.lib'
+        'SVT-AV2'          = 'Bin/Release/svtav2.lib'
+        'dav2d'            = 'install/lib/pkgconfig/dav2d.pc'
         'vulkan'           = 'install/lib/pkgconfig/vulkan.pc'
         'nv-codec-headers' = 'install/lib/pkgconfig/ffnvcodec.pc'
         'cuda'             = 'bin/nvcc.exe'
@@ -363,6 +367,8 @@ function cleanup_existing {
     $dirs += if (${env:HW} -eq 'cuda') { 'nv-codec-headers' } else { 'vulkan' }
     if ($mode_choice -eq 1) { $dirs += 'Vship' }
     if ($mode_choice -eq 1 -and ${env:HW} -eq 'cuda') { $dirs += 'cuda' }
+    if ($ENC_ON['svtav2']) { $dirs += 'SVT-AV2' }
+    if ($mode_choice -eq 1 -and ($ENC_ON['svtav2'] -or $ENC_ON['avm'])) { $dirs += 'dav2d' }
     if ($ENC_ON['avm']) { $dirs += 'avm' }
     if ($ENC_ON['vvenc']) { $dirs += 'vvenc' }
     if ($ENC_ON['vvenc'] -and $mode_choice -eq 1) { $dirs += 'vvdec' }
@@ -452,6 +458,8 @@ function clone_phase {
 
     if ($mode_choice -eq 1) { clone_async "${BUILD_DIR}/Vship" "https://codeberg.org/Line-fr/Vship" "--depth 1" }
     if ($mode_choice -eq 1 -and ${env:HW} -eq 'cuda' -and !(Test-Path "${BUILD_DIR}/cuda")) { bg fetch_cuda }
+    if ($ENC_ON['svtav2']) { clone_async "${BUILD_DIR}/SVT-AV2" "https://github.com/AOMediaCodec/SVT-AV2" "--filter=blob:none" }
+    if ($mode_choice -eq 1 -and ($ENC_ON['svtav2'] -or $ENC_ON['avm'])) { clone_async "${BUILD_DIR}/dav2d" "https://code.videolan.org/videolan/dav2d.git" "--filter=blob:none" }
     if ($ENC_ON['avm']) { clone_async "${BUILD_DIR}/avm" "https://github.com/AOMediaCodec/avm" "--filter=blob:none --branch av2-enc" }
     if ($ENC_ON['vvenc']) { clone_async "${BUILD_DIR}/vvenc" "https://github.com/fraunhoferhhi/vvenc" "--depth 1" }
     if ($ENC_ON['vvenc'] -and $mode_choice -eq 1) { clone_async "${BUILD_DIR}/vvdec" "https://github.com/fraunhoferhhi/vvdec" "--depth 1" }
@@ -504,6 +512,41 @@ function build_dav1d {
 
     Remove-Item "${logfile}"
     loginf g "dav1d built successfully"
+}
+
+function build_dav2d {
+    if (Test-Path "${BUILD_DIR}/dav2d/install/lib/pkgconfig/dav2d.pc") { return }
+
+    loginf b "Building dav2d"
+
+    $script:logfile = "${TMP}/build_dav2d_${env:XAV_PID}.log"
+    $null > "${logfile}"
+
+    cd "${BUILD_DIR}/dav2d"
+
+    # release trim_dsp forces march tiers on & mask ones above
+    # slow gather is uarch trait MUST stay runtime
+    sed -i 's|^    unsigned flags = dav2d_cpu_flags \& dav2d_cpu_flags_mask;$|&\
+    flags \&= dav2d_get_default_cpu_flags() \| DAV2D_X86_CPU_FLAG_SLOW_GATHER; /* xav: -march tier */|' src/cpu.h
+    if (!(has 'xav: -march tier' src/cpu.h)) {
+        loginf r "dav2d cpu.h anchor moved"
+        exit 1
+    }
+
+    meson setup build --default-library=static `
+        --buildtype=release `
+        "--prefix=${BUILD_DIR}/dav2d/install" `
+        --libdir=lib `
+        -Denable_tools=false `
+        -Denable_examples=false `
+        -Denable_tests=false `
+        -Dbitdepths=16 `
+        -Db_vscrt=mt `
+        -Denable_asm=true >> "${logfile}" 2>&1
+    ninja -C build install >> "${logfile}" 2>&1
+
+    Remove-Item "${logfile}"
+    loginf g "dav2d built successfully"
 }
 
 function build_vulkan {
@@ -825,7 +868,7 @@ function build_svtav1 {
         --preset 1 --tune 0 --keyint 0 --scd 0 --scm 0 --tile-rows 0 --tile-columns 0 --rc 0
         --width 1024 --height 576 --frames 300 --fps-num 60 --fps-denom 1 --input-depth 10 --profile 0
         --color-format 1 --color-range 0 --color-primaries 1 --transfer-characteristics 1
-        --matrix-coefficients 1 --chroma-sample-position 1 --progress 0 --lp 5 --enable-qm 1
+        --matrix-coefficients 1 --chroma-sample-position 1 --progress 0 --lp 6 --enable-qm 1
         --enable-variance-boost 1 --luminance-qp-bias 0 --sharpness 1
 '@
 
@@ -841,11 +884,19 @@ function build_svtav1 {
     sed -i '/gdwarf/s/^/#/' CMakeLists.txt
     sed -i '/gnull/s/^/#/' CMakeLists.txt
     sed -i 's|"${LLVM_PROFDATA} merge --sparse=true \*.profraw -o default.profdata"|"cd ${SVT_AV1_PGO_DIR} \&\& ${LLVM_PROFDATA} merge --sparse=true *.profraw -o default.profdata"|' CMakeLists.txt
+    if (!(has 'cd ${SVT_AV1_PGO_DIR}' CMakeLists.txt)) {
+        loginf r "SVT-AV1 pgo merge anchor moved"
+        exit 1
+    }
 
     # 8 MB thread stacks (default 1 MiB overflows with PGO)
     sed -i 's|0, // default stack size|8 * 1024 * 1024, // default stack size|' Source/Lib/Codec/svt_threads.c
     sed -i 's|0, // thread active when created|STACK_SIZE_PARAM_IS_A_RESERVATION, // thread active when created|' Source/Lib/Codec/svt_threads.c
     sed -i 's|const size_t min_stack_size = 1024 \* 1024;|const size_t min_stack_size = 8 * 1024 * 1024;|' Source/Lib/Codec/svt_threads.c
+    if (!(has 'min_stack_size = 8 * 1024 * 1024;' Source/Lib/Codec/svt_threads.c)) {
+        loginf r "SVT-AV1 thread stack anchor moved"
+        exit 1
+    }
 
     sed -i '/^    svt_aom_setup_common_rtcd_internal(scs->static_config.use_cpu_flags);$/,/^    svt_aom_build_blk_geom(scs->svt_aom_geom_idx, scs->blk_geom_mds);$/c\
     return_error = svt_shared_setup(scs);\
@@ -893,8 +944,14 @@ static EbErrorType svt_shared_setup(SequenceControlSet *scs) {\
     sed -i 's|handle->scs_instance->scs->blk_geom_mds != NULL) {|handle->scs_instance->scs->blk_geom_mds != NULL \&\& handle->scs_instance->scs->blk_geom_mds != shared_blk_geom) {|' Source/Lib/Globals/enc_handle.c
     sed -i 's/^    if (p_handle == NULL || config_ptr == NULL) {$/    if (p_handle == NULL) {/' Source/Lib/Globals/enc_handle.c
     sed -i 's|^        return_error = svt_av1_set_default_params(config_ptr);$|        return_error = config_ptr ? svt_av1_set_default_params(config_ptr) : EB_ErrorNone;|' Source/Lib/Globals/enc_handle.c
+    if (!((has 'return_error = svt_shared_setup(scs);' Source/Lib/Globals/enc_handle.c) -and
+            (has 'blk_geom_mds != shared_blk_geom' Source/Lib/Globals/enc_handle.c) -and
+            (has_re '^    if \(p_handle == NULL\) \{$' Source/Lib/Globals/enc_handle.c) -and
+            (has 'config_ptr ? svt_av1_set_default_params' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV1 enc_handle setup anchors moved"
+        exit 1
+    }
     sed -i '/^#ifndef CONFIG_X86_AVX2_IS_GUARANTEED$/,/^#endif$/s/       0$/       1/' Source/API/EbConfigMacros.h
-    sed -i 's|^        SET_FUNCTIONS_X86(ptr, neon, neon_dotprod, neon_i8mm, sve, sve2) *\\$|        SET_FUNCTIONS_X86(ptr, mmx, sse, sse2, sse3, ssse3, sse4_1, sse4_2, avx, avx2, avx512) \\|' Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c
 
     # rtcd flags = march const: every SET_FUNCTIONS chain folds to
     # 1 tier it lands on & lto drops rest; same for direct avx512 calls
@@ -962,10 +1019,26 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
         exit 1
     }
 
-    sed -i 's|^    if (scs->static_config.encoder_bit_depth == EB_EIGHT_BIT) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
-    sed -i 's|^    if (validate_on_the_fly_settings(p_buffer,scs, enc_handle_ptr->scs_instance->config_mutex)) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^    if (SVT_EFFECTIVE_BIT_DEPTH(scs->static_config.encoder_bit_depth) == EB_EIGHT_BIT) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^    if (validate_on_the_fly_settings(p_buffer, scs, enc_handle_ptr->scs_instance->config_mutex, &has_protected_event)) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
     sed -i 's|^    EbErrorType return_error = svt_av1_verify_settings(scs);$|    EbErrorType return_error = EB_ErrorNone;|' Source/Lib/Globals/enc_handle.c
-    sed -i 's|^            if (svt_aom_copy_metadata_buffer(dst, src->metadata) != EB_ErrorNone)$|            if (1)|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^            if (svt_aom_copy_metadata_buffer(dst, src->metadata) != EB_ErrorNone) {$|            if (1) {|' Source/Lib/Globals/enc_handle.c
+    if (!((@(Select-String -CaseSensitive '^    if \(0\) \{$' Source/Lib/Globals/enc_handle.c).Count -eq 3) -and
+            (@(Select-String -CaseSensitive '^            if \(1\) \{$' Source/Lib/Globals/enc_handle.c).Count -eq 2) -and
+            !(has 'svt_av1_verify_settings(scs)' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV1 input path anchors moved"
+        exit 1
+    }
+    # frame skip is rtc cbr only; xav never skips; no per-frame reserve, branch, drain or stores
+    sed -i '/^    bool has_protected_event = false;$/d; /^    const bool protected_input = (p_buffer->flags & EB_BUFFERFLAG_EOS) || p_buffer->pic_type == EB_AV1_KEY_PICTURE ||$/,/^        p_buffer->pic_type == EB_AV1_SWITCH_PICTURE || has_protected_event;$/d; /^    input_cmd_obj->skip_frame           = skip_frame;$/d; s|^    const bool    skip_frame    = svt_av1_rc_try_reserve_frame_skip(scs, protected_input);$|    const bool    skip_frame    = false;|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^    if (input_cmd_obj->skip_frame) {$|    if (0) {|; /^    const int64_t  frame_skip_drain_bits       = context_ptr->pending_frame_skip_drain_bits;$/,/^    context_ptr->pending_frame_skip_count      = 0;$/d; /^        pcs->frame_skip_drain_bits  = loop_index == 0 ? frame_skip_drain_bits : 0;$/,/^        pcs->frame_skip_count       = loop_index == 0 ? frame_skip_count : 0;$/d' Source/Lib/Codec/resource_coordination_process.c
+    if (!((has_re '^    const bool    skip_frame    = false;$' Source/Lib/Globals/enc_handle.c) -and
+            !(has_re 'protected_input|input_cmd_obj->skip_frame|bool has_protected_event = false;' Source/Lib/Globals/enc_handle.c) -and
+            (@(Select-String -CaseSensitive '^    if \(0\) \{$' Source/Lib/Codec/resource_coordination_process.c).Count -eq 1) -and
+            !(has_re '= context_ptr->pending_frame_skip|pcs->frame_skip_' Source/Lib/Codec/resource_coordination_process.c))) {
+        loginf r "SVT-AV1 frame skip anchors moved"
+        exit 1
+    }
 
     $null = New-Item -ItemType Directory -Force "${pgo_dir}"
     loginf b "Downloading PGO training video"
@@ -992,6 +1065,185 @@ EbErrorType svt_aom_recon_coef_creator(EbPtr* object_dbl_ptr, EbPtr object_init_
     Remove-Item -Recurse -Force "${pgo_dir}"
     Remove-Item "${logfile}"
     loginf g "SVT-AV1 built successfully"
+}
+
+function build_svtav2 {
+    if (Test-Path "${BUILD_DIR}/SVT-AV2/Bin/Release/svtav2.lib") { return }
+
+    loginf b "Building SVT-AV2"
+
+    $script:logfile = "${TMP}/build_svtav2_${env:XAV_PID}.log"
+    $pgo_dir = "${BUILD_DIR}/SVT-AV2/pgo"
+    $null > "${logfile}"
+
+    $pgo_params = -split @'
+        --preset 2 --keyint -1 --scd 0 --scm 0 --tile-rows 0 --tile-columns 0 --rc 0
+        --width 1024 --height 576 --frames 65 --fps-num 60 --fps-denom 1 --input-depth 10 --profile 0
+        --color-format 1 --progress 0 --lp 5
+'@
+
+    cd "${BUILD_DIR}/SVT-AV2"
+
+    sed -i 's/set(CMAKE_POSITION_INDEPENDENT_CODE ON)/set(CMAKE_POSITION_INDEPENDENT_CODE OFF)/' CMakeLists.txt
+    sed -i 's/set(CMAKE_C_STANDARD 99)/set(CMAKE_C_STANDARD 23)/' CMakeLists.txt
+    sed -i 's/set(CMAKE_CXX_STANDARD 11)/set(CMAKE_CXX_STANDARD 23)/' CMakeLists.txt
+    sed -i '/relro/s/^/#/' CMakeLists.txt
+    sed -i '/mno-avx/s/^/#/' CMakeLists.txt
+    sed -i '/fstack-protector-strong/s/^/#/' CMakeLists.txt
+    sed -i '/FORTIFY_SOURCE/s/^/#/' CMakeLists.txt
+    sed -i '/gdwarf/s/^/#/' CMakeLists.txt
+    sed -i '/gnull/s/^/#/' CMakeLists.txt
+    sed -i 's|"${LLVM_PROFDATA} merge --sparse=true \*.profraw -o default.profdata"|"cd ${SVT_AV2_PGO_DIR} \&\& ${LLVM_PROFDATA} merge --sparse=true *.profraw -o default.profdata"|' CMakeLists.txt
+    if (!(has 'cd ${SVT_AV2_PGO_DIR}' CMakeLists.txt)) {
+        loginf r "SVT-AV2 pgo merge anchor moved"
+        exit 1
+    }
+
+    # 8 MB thread stacks (as svt-av1; pgo grows frames)
+    sed -i 's|0, // default stack size|8 * 1024 * 1024, // default stack size|' Source/Lib/Codec/svt_threads.c
+    sed -i 's|0, // thread active when created|STACK_SIZE_PARAM_IS_A_RESERVATION, // thread active when created|' Source/Lib/Codec/svt_threads.c
+    sed -i 's|^    size_t stack_size = 2 \* 1024 \* 1024;$|    size_t stack_size = 8 * 1024 * 1024;|' Source/Lib/Codec/svt_threads.c
+    if (!(has_re '^    size_t stack_size = 8 \* 1024 \* 1024;$' Source/Lib/Codec/svt_threads.c)) {
+        loginf r "SVT-AV2 thread stack anchor moved"
+        exit 1
+    }
+
+    # rtcd, tables & block geometry once per process; geometry is one fixed table
+    sed -i '/^    svt_aom_setup_common_rtcd_internal(scs->static_config.use_cpu_flags);$/,/^    svt_aom_build_blk_geom(scs->blk_geom_mds);$/c\
+    svt_run_once(\&shared_once, init_shared);\
+    scs->blk_geom_mds = shared_blk_geom;' Source/Lib/Globals/enc_handle.c
+    sed -i '/^DEFINE_ONCE(global_tables_once);$/a\
+\
+static BlockGeom* shared_blk_geom;\
+\
+static ONCE_ROUTINE(init_shared) {\
+    svt_aom_setup_common_rtcd_internal(SVT_CPU_FLAGS_ALL);\
+    svt_aom_setup_rtcd_internal(SVT_CPU_FLAGS_ALL);\
+    svt_run_once(\&global_tables_once, init_global_tables);\
+    SVT_MALLOC_ARRAY_NO_CHECK(shared_blk_geom, BLOCK_SIZES_ALL);\
+    svt_aom_build_blk_geom(shared_blk_geom);\
+    ONCE_ROUTINE_EPILOG;\
+}\
+DEFINE_ONCE(shared_once);' Source/Lib/Globals/enc_handle.c
+    sed -i '/^    \/\/ Free per-instance block geometry table$/,/^    }$/d' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^        return_error = svt_av2_set_default_params(config_ptr);$|        return_error = config_ptr ? svt_av2_set_default_params(config_ptr) : SVT_ErrorNone;|' Source/Lib/Globals/enc_handle.c
+    # shared table assignment is the only blk_geom_mds left; nothing frees it
+    if (!((has 'svt_run_once(&shared_once, init_shared);' Source/Lib/Globals/enc_handle.c) -and
+            (@(Select-String -CaseSensitive -SimpleMatch blk_geom_mds Source/Lib/Globals/enc_handle.c).Count -eq 1) -and
+            (has 'config_ptr ? svt_av2_set_default_params' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV2 enc_handle setup anchors moved"
+        exit 1
+    }
+    sed -i '/^#ifndef CONFIG_X86_AVX2_IS_GUARANTEED$/,/^#endif$/s/       0$/       1/' Source/API/svt_av2_config_macros.h
+
+    # rtcd flags = march const: every SET_FUNCTIONS chain folds to
+    # 1 tier it lands on & lto drops rest; cpuid per chunk goes too
+    sed -i 's|^    flags \&= svt_aom_get_cpu_flags_to_use();$|    flags = XAV_SVT2_CPU; /* xav: -march tier */|' Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c
+    sed -i 's|^        const SvtCpuFlags cpu_flags        = svt_aom_get_cpu_flags();$|        const SvtCpuFlags cpu_flags        = XAV_SVT2_CPU; /* xav: -march tier */|; s|^        const SvtCpuFlags cpu_flags_to_use = svt_aom_get_cpu_flags_to_use();$|        const SvtCpuFlags cpu_flags_to_use = XAV_SVT2_CPU;|' Source/Lib/Globals/enc_handle.c
+    if (!((has 'xav: -march tier' Source/Lib/Codec/aom_dsp_rtcd.c) -and (has 'xav: -march tier' Source/Lib/Codec/common_dsp_rtcd.c) -and
+            (has_re 'cpu_flags_to_use = XAV_SVT2_CPU;$' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV2 rtcd anchors moved"
+        exit 1
+    }
+    use_isa_header Source/Lib/Codec/aom_dsp_rtcd.c Source/Lib/Codec/common_dsp_rtcd.c Source/Lib/Globals/enc_handle.c
+
+    # init & teardown parks per thread; 10-bit 4:2:0 & 1 size per run
+    # border follows sb (64/128/256 by preset); 1 list per sb
+    sed -i '/^typedef struct EncDecSet {$/,/^} EncDecSet;$/s|^    uint16_t                        init_b64_total_count;$|&\
+    struct EncDecSet*               xav_next;\
+    uint16_t                        xav_sb;|' Source/Lib/Codec/pcs.h
+    sed -i 's|^SvtErrorType svt_aom_recon_coef_creator(Ptr\* object_dbl_ptr, Ptr object_init_data_ptr);$|&\
+void         svt_aom_recon_coef_park(Ptr p);|' Source/Lib/Codec/pcs.h
+    sed -i '/^SvtErrorType svt_aom_recon_coef_creator(Ptr\* object_dbl_ptr, Ptr object_init_data_ptr) {$/,/^}$/c\
+static __thread EncDecSet* xav_recon_coef_parked[3];\
+\
+void svt_aom_recon_coef_park(Ptr p) {\
+    EncDecSet* obj                     = p;\
+    obj->xav_next                      = xav_recon_coef_parked[obj->xav_sb];\
+    xav_recon_coef_parked[obj->xav_sb] = obj;\
+}\
+\
+static __attribute__((noinline)) SvtErrorType recon_coef_new(Ptr* object_dbl_ptr, Ptr object_init_data_ptr, uint16_t sb) {\
+    EncDecSet* obj;\
+    SVT_NEW(obj, recon_coef_ctor, object_init_data_ptr);\
+    obj->xav_sb     = sb;\
+    *object_dbl_ptr = obj;\
+    return SVT_ErrorNone;\
+}\
+\
+SvtErrorType svt_aom_recon_coef_creator(Ptr* object_dbl_ptr, Ptr object_init_data_ptr) {\
+    const uint16_t sb  = ((PictureControlSetInitData*)object_init_data_ptr)->sb_size >> 7;\
+    EncDecSet*     obj = xav_recon_coef_parked[sb];\
+    if (!obj)\
+        return recon_coef_new(object_dbl_ptr, object_init_data_ptr, sb);\
+    xav_recon_coef_parked[sb] = obj->xav_next;\
+    *object_dbl_ptr           = obj;\
+    return SVT_ErrorNone;\
+}' Source/Lib/Codec/pcs.c
+    sed -i '/^ *svt_aom_recon_coef_creator,$/,/^ *NULL,$/s|NULL,$|svt_aom_recon_coef_park,|' Source/Lib/Globals/enc_handle.c
+    if (!((has xav_next Source/Lib/Codec/pcs.h) -and (has svt_aom_recon_coef_park Source/Lib/Codec/pcs.h) -and
+            (has xav_recon_coef_parked Source/Lib/Codec/pcs.c) -and
+            (has_re 'svt_aom_recon_coef_park,$' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV2 recon/coeff park anchors moved"
+        exit 1
+    }
+
+    sed -i 's|^    if (scs->static_config.encoder_bit_depth == SVT_EIGHT_BIT) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^    if (validate_on_the_fly_settings(p_buffer, scs, enc_handle_ptr->scs_instance->config_mutex)) {$|    if (0) {|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^    SvtErrorType return_error = svt_av2_verify_settings(scs);$|    SvtErrorType return_error = SVT_ErrorNone;|' Source/Lib/Globals/enc_handle.c
+    sed -i 's|^            if (svt_aom_copy_metadata_buffer(dst, src->metadata) != SVT_ErrorNone) {$|            if (1) {|' Source/Lib/Globals/enc_handle.c
+    if (!((@(Select-String -CaseSensitive '^    if \(0\) \{$' Source/Lib/Globals/enc_handle.c).Count -eq 3) -and
+            (@(Select-String -CaseSensitive '^            if \(1\) \{$' Source/Lib/Globals/enc_handle.c).Count -eq 2) -and
+            !(has 'svt_av2_verify_settings(scs)' Source/Lib/Globals/enc_handle.c))) {
+        loginf r "SVT-AV2 input path anchors moved"
+        exit 1
+    }
+    # lp 1: send runs the kernels to the end; get only pops (no 2nd, empty run per frame)
+    if (!(has '    if (enc_handle->single_thread && !svt_fifo_has_items_st(enc_handle->output_stream_buffer_consumer_fifo_ptr)) {' Source/Lib/Globals/enc_handle.c)) {
+        loginf r "SVT-AV2 get_packet anchor moved"
+        exit 1
+    }
+    sed -i '/^    if (enc_handle->single_thread && !svt_fifo_has_items_st(enc_handle->output_stream_buffer_consumer_fifo_ptr)) {$/,/^    }$/d' Source/Lib/Globals/enc_handle.c
+
+    $null = New-Item -ItemType Directory -Force "${pgo_dir}"
+    loginf b "Downloading PGO training video"
+    curl -fL "https://media.xiph.org/video/derf/webm/Netflix_FoodMarket2_4096x2160_60fps_10bit_420.webm" -o "${pgo_dir}/i.webm" >> "${logfile}" 2>&1
+    ffmpeg -hide_banner -v error -stats -y -nostdin -i "${pgo_dir}/i.webm" -frames:v 65 -vf "scale=1024:576:flags=lanczos+accurate_rnd+full_chroma_int:param0=4,setsar=1,setdar=16/9" -pix_fmt yuv420p10le -strict -1 -f rawvideo "${pgo_dir}/i.yuv" >> "${logfile}" 2>&1
+    Remove-Item "${pgo_dir}/i.webm"
+
+    cd Build/linux
+    $HAS_512 = if (target_avx512) { 'enable-avx512' } else { 'disable-avx512' }
+    $env:LLVM_PROFILE_FILE = "${pgo_dir}/%p.profraw"
+    # as svt-av1: no aligned alloc (ucrt), types capped at 16; llvm-profdata by name; nasm.exe by full name
+    # own symbol hiding is ld -r & objcopy on non-bitcode; xav's own is below
+    $svt_args = "asm=nasm.exe", "static", "disable-lto", "${HAS_512}", "native", "jobs=${env:NUMBER_OF_PROCESSORS}", "release", "verbose", "log-quiet", "enable-pgo", "pgo-dir=${pgo_dir}"
+    $svt_cmake = "-DCMAKE_C_FLAGS=${env:CFLAGS} -fmax-type-align=16", "-DLLVM_PROFDATA=llvm-profdata", "-DCMAKE_OUTPUT_DIRECTORY=${pgo_dir}", "-DSVT_AV2_LOCALIZE_SYMBOLS=OFF"
+    loginf b "SVT-AV2 PGO generate"
+    sh ./build.sh @svt_args pgo-compile-gen -- @svt_cmake "-DCMAKE_C_FLAGS_RELEASE=-DNDEBUG ${env:CFLAGS}" >> "${logfile}" 2>&1
+    loginf b "Running PGO training encode"
+    & "${pgo_dir}/svtav2.exe" -i "${pgo_dir}/i.yuv" -b NUL @pgo_params >> "${logfile}" 2>&1
+
+    # svt-av1 (& avm) define many same names; asm takes xav2_ and
+    # c reaches it through these; c names stay so the profile still matches
+    & ${env:NM} -g --defined-only --format=just-symbols (Get-ChildItem -Recurse -File Release -Filter '*.asm.obj').FullName |
+        Where-Object { $_ -cmatch '^[A-Za-z_][A-Za-z0-9_]*$' } | Sort-Object -CaseSensitive -Unique | ForEach-Object { "#define ${_} xav2_${_}" } > "${pgo_dir}/xav.h"
+    loginf b "SVT-AV2 PGO use"
+    sh ./build.sh @svt_args pgo-compile-use -- @svt_cmake "-DCMAKE_C_FLAGS_RELEASE=-DNDEBUG ${env:CFLAGS} -include ${pgo_dir}/xav.h" "-DCMAKE_ASM_NASM_FLAGS=--gprefix xav2_" >> "${logfile}" 2>&1
+
+    # 1 module, all internal but what xav calls; own lto (xav) & codegen:
+    # an lto link holds 1 prof summary, svt-av1's; only api calls cross
+    # paths pass the command line limit; llvm-link reads them from a file
+    (Get-ChildItem -Recurse -File Release/Source/Lib, Release/third_party/fastfeat -Filter '*.c.obj').FullName.ForEach{ "`"$($_.Replace('\', '/'))`"" } > "${pgo_dir}/objs.rsp"
+    llvm-link "@${pgo_dir}/objs.rsp" -o "${pgo_dir}/a.bc" >> "${logfile}" 2>&1
+    opt '-passes=internalize,lto<O3>' '-internalize-public-api-list=svt_av2_enc_init_handle,svt_av2_enc_set_parameter,svt_av2_enc_parse_parameter,svt_av2_enc_init,svt_av2_enc_send_picture,svt_av2_enc_get_packet,svt_av2_enc_release_out_buffer,svt_av2_enc_deinit,svt_av2_enc_deinit_handle' -inline-threshold=1000 -extra-vectorizer-passes "${pgo_dir}/a.bc" -o "${pgo_dir}/b.bc" >> "${logfile}" 2>&1
+    & ${env:CC} (-split ${env:CFLAGS}.Replace('-flto=full', '').Replace('-fwhole-program-vtables', '')) -c -Xclang -disable-llvm-passes -ffunction-sections -fdata-sections -mllvm -enable-ext-tsp-block-placement "${pgo_dir}/b.bc" -o "${pgo_dir}/svtav2.obj" >> "${logfile}" 2>&1
+    & ${env:AR} rcs "${pgo_dir}/xav.lib" "${pgo_dir}/svtav2.obj" (Get-ChildItem -Recurse -File Release/Source/Lib -Filter '*.asm.obj').FullName >> "${logfile}" 2>&1
+    $null = New-Item -ItemType Directory -Force "${BUILD_DIR}/SVT-AV2/Bin/Release"
+    Move-Item "${pgo_dir}/xav.lib" "${BUILD_DIR}/SVT-AV2/Bin/Release/svtav2.lib"
+
+    Remove-Item -Recurse -Force "${pgo_dir}"
+    Remove-Item "${logfile}"
+    loginf g "SVT-AV2 built successfully"
 }
 
 function build_avm {
@@ -1569,11 +1821,12 @@ function write_isa_header {
 #define XAV_X264_CPU XAV_X26X_CPU(X264_CPU_)
 #define XAV_X265_CPU XAV_X26X_CPU(X265_CPU_)
 
-#define XAV_SVT_CPU (EB_CPU_FLAGS_MMX | EB_CPU_FLAGS_SSE | EB_CPU_FLAGS_SSE2 | EB_CPU_FLAGS_SSE3 | \
-    EB_CPU_FLAGS_SSSE3 | EB_CPU_FLAGS_SSE4_1 | EB_CPU_FLAGS_SSE4_2 | EB_CPU_FLAGS_AVX | EB_CPU_FLAGS_AVX2 | \
-    (XAV_AVX512 ? EB_CPU_FLAGS_AVX512F | EB_CPU_FLAGS_AVX512CD | EB_CPU_FLAGS_AVX512DQ | \
-                  EB_CPU_FLAGS_AVX512BW | EB_CPU_FLAGS_AVX512VL : 0) | \
-    (XAV_AVX512DL ? EB_CPU_FLAGS_AVX512ICL : 0))
+/* svt-av1 & svt-av2 rtcd: same bits, own names */
+#define XAV_SVT_FLAGS(P) (P##MMX | P##SSE | P##SSE2 | P##SSE3 | P##SSSE3 | P##SSE4_1 | P##SSE4_2 | P##AVX | \
+    P##AVX2 | (XAV_AVX512 ? P##AVX512F | P##AVX512CD | P##AVX512DQ | P##AVX512BW | P##AVX512VL : 0) | \
+    (XAV_AVX512DL ? P##AVX512ICL : 0))
+#define XAV_SVT_CPU XAV_SVT_FLAGS(EB_CPU_FLAGS_)
+#define XAV_SVT2_CPU XAV_SVT_FLAGS(SVT_CPU_FLAGS_)
 
 /* vvenc has no avx-512 kernels; its AVX512 level runs the AVX2 ones */
 #define XAV_VVENC_VEXT AVX2
@@ -1603,8 +1856,8 @@ function write_isa_header {
 #  xav_isa.h into given sources (abspath)
 function use_isa_header { sed -i "1i #include `"${BUILD_DIR}/xav_isa.h`"" @args }
 
-$ENCODER_NAMES = @('AVM', 'VVenC', 'x265', 'x264')
-$ENCODER_FEATS = @('avm', 'vvenc', 'x265', 'x264')
+$ENCODER_NAMES = @('SVT-AV2', 'AVM', 'VVenC', 'x265', 'x264')
+$ENCODER_FEATS = @('svtav2', 'avm', 'vvenc', 'x265', 'x264')
 $ENC_ON = @{}
 foreach ($i in $ENCODER_FEATS) { $ENC_ON[$i] = 0 }
 
@@ -1724,6 +1977,8 @@ function main {
 
     clone_phase
 
+    if ($ENC_ON['svtav2']) { bg build_svtav2 }
+    if ($mode_choice -eq 1 -and ($ENC_ON['svtav2'] -or $ENC_ON['avm'])) { bg build_dav2d }
     if ($ENC_ON['avm']) { bg build_avm }
     if ($ENC_ON['vvenc']) { bg build_vvenc }
     if ($ENC_ON['vvenc'] -and $mode_choice -eq 1) { bg build_vvdec }

@@ -86,7 +86,8 @@ const NOT_RELEVANT: &[&str] = &[
     "hdr10plus-json",
 ];
 
-const AUTO_SET: &[&str] = &[
+// svt-av2 auto-sets the same
+pub const AUTO_SET: &[&str] = &[
     "width",
     "w",
     "height",

@@ -52,7 +52,7 @@ extern pthread_create
 
 global xav_svt_drain_go
 xav_svt_drain_go:
-    lea    r10, [rel states]
+    lea    r10, [rel xav_svt_states]
     shl    rdi, S_SHIFT
     add    r10, rdi
     mov    [r10+S_OUT], rdx
@@ -82,7 +82,7 @@ xav_svt_drain_go:
 global xav_svt_drain_wait
 xav_svt_drain_wait:
     push   rbx
-    lea    rbx, [rel states]
+    lea    rbx, [rel xav_svt_states]
     shl    rdi, S_SHIFT
     add    rbx, rdi
     mov    qword [rbx+S_EOS], 1
@@ -99,7 +99,7 @@ xav_svt_drain_tick:
     push   rbx
     push   r12
     sub    rsp, 8
-    lea    rbx, [rel states]
+    lea    rbx, [rel xav_svt_states]
     shl    rdi, S_SHIFT
     lea    r12, [rbx+rdi]
 .slot:
@@ -195,5 +195,6 @@ align 64
 
 SECTION .bss
     alignb 128
-states:
+global xav_svt_states
+xav_svt_states:
     resb 128 * 512

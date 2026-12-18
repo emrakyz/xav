@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    encoder::Encoder::{self, Avm, SvtAv1, Vvenc, X264, X265},
+    encoder::Encoder::{self, Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
     nal_parse::{Bits, ParamSets, rbsp, skip_hevc_ptl, skip_vvc_ptl},
     util::assume_unreachable,
 };
@@ -13,7 +13,7 @@ pub fn nal_codec_private(encoder: Encoder, p: &ParamSets) -> Vec<u8> {
         X264 => build_avcc(p),
         X265 => build_hvcc(p),
         Vvenc => build_vvcc(p),
-        SvtAv1 | Avm => assume_unreachable(),
+        SvtAv1 | SvtAv2 | Avm => assume_unreachable(),
     }
 }
 

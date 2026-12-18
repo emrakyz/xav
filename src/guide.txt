@@ -35,10 +35,11 @@
 {P}┃                                                                                                                          {P}┃
 {P}┃   {C}3   {Y}Encoder Defaults                                                                                                   {P}┃
 {P}┃       {C}3.1   {W}SVT-AV1                                                                                                      {P}┃
-{P}┃       {C}3.2   {W}AVM                                                                                                          {P}┃
-{P}┃       {C}3.3   {W}VVENC                                                                                                        {P}┃
-{P}┃       {C}3.4   {W}X265                                                                                                         {P}┃
-{P}┃       {C}3.5   {W}X264                                                                                                         {P}┃
+{P}┃       {C}3.2   {W}SVT-AV2                                                                                                      {P}┃
+{P}┃       {C}3.3   {W}AVM                                                                                                          {P}┃
+{P}┃       {C}3.4   {W}VVENC                                                                                                        {P}┃
+{P}┃       {C}3.5   {W}X265                                                                                                         {P}┃
+{P}┃       {C}3.6   {W}X264                                                                                                         {P}┃
 {P}┃                                                                                                                          {P}┃
 {P}┃   {C}4   {Y}Pipe Into XAV                                                                                                      {P}┃
 {P}┃                                                                                                                          {P}┃
@@ -131,6 +132,7 @@
   {P} {C}Prediction: {W}Random Access (offline, high quality/efficiency); Low Delay & RTC unsupported
   {P} {C}Adaptive Quantization: {W}TPL Beta Adjustments for AV1 (best aq-mode)
   {P} {C}SVT-AV1 threading: {G}ON {W}(set by {C}--lp {B}[1-5]{W})
+  {P} {C}SVT-AV2 threading: {G}ON {W}(set by {C}--lp {B}[1-6]{W}; {B}1 {W}= no own threads)
   {P} {C}Other enc threading: {R}OFF {W}(hurts efficiency); use Workers
   {P} {W}Overlays (harmful) disabled
   {P} {C}Keyframes: {B}IDR {W}(Instantaneous Decoder Refresh)
@@ -356,7 +358,7 @@
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}2.2  {C}-e {P}┃ {C}--encoder    {W}Encoder used: {R}<{G}svt-av1{P}┃{G}avm{P}┃{G}vvenc{P}┃{G}x265{P}┃{G}x264{R}>
+{P}▌ {C}2.2  {C}-e {P}┃ {C}--encoder    {W}Encoder used: {R}<{G}svt-av1{P}┃{G}svt-av2{P}┃{G}avm{P}┃{G}vvenc{P}┃{G}x265{P}┃{G}x264{R}>
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   {P} {W}SVT-AV1 is {G}default
@@ -364,6 +366,7 @@
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {C}SVT-AV1 {P} {B}AV1 {W}({B}V_AV1{W}, {B}.obu {W}chunks)                                                                                   {P}┃
+{P}    ┃ {C}SVT-AV2 {P} {B}AV2 {W}({B}V_AV2{W}, {B}.obu {W}chunks): next-gen, early-stage; far faster than AVM                                       {P}┃
 {P}    ┃ {C}AVM {P} {B}AV2 {W}({B}V_AV2{W}, {B}.obu {W}chunks): next-gen, research/experimental (extremely slow)                                     {P}┃
 {P}    ┃ {C}VVENC {P} {B}VVC / H.266 {W}({B}.266{W})                                                                                           {P}┃
 {P}    ┃ {C}x265 {P} {B}HEVC / H.265 {W}({B}.265{W})                                                                                           {P}┃
@@ -385,7 +388,7 @@
       {C} {C}Bit-depth: {B}10bit {W}buffers heavier than {B}8bit {W}(if {G}-b {W}used), despite XAV tricks
       {C} {C}Encoder/params: {W}Internal buffers vary (avm/vvenc use more RAM than others)
       {C} {C}Encoder used: {W}H26*/AVM threading loses efficiency; XAV forces it {R}OFF{W}; use workers instead
-        {W}SVT-AV1 combines internal/external threading: Fewer ({B}3 to 8{W}) workers + high internal parallelism
+        {W}SVT-AV* combines internal/external threading: Fewer ({B}3 to 8{W}) workers + high internal parallelism
         {W}With enough RAM (or low-res content), experiment with more workers
       {C} {C}Input codec: {W}Complex HEVC needs more decode RAM than simple AVC
   {P} {W}Input frames dominate memory usage:
@@ -400,7 +403,7 @@
 
   {P} {W}So {B}4K/10bit{W}: Even ignoring all other RAM, {B}5 {W}workers can't fit {B}32GB {W}({B}5 x 7465 {W}= {R}out-of-memory{W})
   {P} {W}With RAM to spare, more workers doesn't always mean more perf
-    {W}SVT-AV1: Best {C}--worker{W}/{C}--buff{W}/{C}--lp {W}mix depends on content, resolution, bit-depth, cpu/gpu decode,
+    {W}SVT-AV*: Best {C}--worker{W}/{C}--buff{W}/{C}--lp {W}mix depends on content, resolution, bit-depth, cpu/gpu decode,
     {W}memory speed, CPU, params, etc; experiment to find sweet spot
   {P} {W}Default {B}1 {W}means: {G}"You should change this yourself" {W}(still encodes scene-by-scene)
   {P} {W}Above is educational; no need to min-max: {B}2 {W}workers + {C}--lp 4 {W}(or {B}5{W}) behaves quite well
@@ -434,7 +437,7 @@
 
   {P} {W}Encoder params on top of encoder + XAV defaults
   {P} {W}Quoted, space-separated only; {C}--key={Y}value {W}/ {C}key={Y}value {W}/ {C}key:{Y}value {W}not supported
-  {P} {C}-- {W}prefix on SVT-AV1; other encoders accept single dash {C}-key
+  {P} {C}-- {W}prefix on SVT-AV*; other encoders accept single dash {C}-key
   {P} {W}Every param is a {C}--key {Y}value {W}pair; no bare flags (SVT on/off too: {C}--enable-qm {Y}1{W})
   {P} {W}Overrides encoder defaults, not XAV's structural ones (input metadata, encoding modes, etc)
     {W}Those ensure proper chunked encoding & high quality/efficiency; coding tools ({C}--tf-strength{W}) stay yours
@@ -652,12 +655,14 @@
       {C} {G}-f 0.00-70.00 {W}for SVT-AV1
       {C} {G}-f 0.00-51.00 {W}for X26*
       {C} {G}-f 0-63 {W}integers for VVENC
+      {C} {G}-f 0-255 {W}integers for AV2 (SVT-AV2 & AVM)
   {P} {W}Narrowing speeds up some CRF searches or excludes unwanted CRF levels
-  {P} {C}Granularity per-encoder: {W}SVT-AV1 & X26* {B}0.25 {W}CRF steps; VVENC & AVM integers only (never {B}25.75{W})
+  {P} {C}Granularity per-encoder: {W}SVT-AV1 & X26* {B}0.25 {W}CRF steps; VVENC & AV2 integers only (never {B}25.75{W})
     {C}-f {W}bounds must land on that grid; off-grid rejected
   {P} {C}-f {W}is global, not per-scene: Every scene searches same [min,max], each converges to own CRF
   {P} {W}Scientific experiments: Widest CRF range + very narrow {C}-t {W}range = maximum precision
   {P} {W}Default {B}8-48
+    {W}AV2: {B}32-192 {W}(q-index scale; ~4x AV1 CRF)
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Example: {G}-f 12-48  {P}# {B}CRF below 12 & above 48 never used                                                              {P}┃
@@ -791,7 +796,35 @@
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}3.2  {Y}AVM
+{P}▌ {C}3.2  {Y}SVT-AV2
+{P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
+{P}┃ {C}--keyint {G}-1                 {P}# {B}Disables keyframes (see 1.5)                                                               {P}┃
+{P}┃ {C}--scd {G}0                     {P}# {B}Useless: XAV has its own, more complex SCD                                                 {P}┃
+{P}┃ {C}--scm {G}0                     {P}# {B}Screen content mode off; enable manually for slides/presentations                          {P}┃
+{P}┃ {C}--input-depth {G}10            {P}# {B}10bit input                                                                                {P}┃
+{P}┃ {C}--color-format {G}1            {P}# {B}YUV 4:2:0 color format                                                                     {P}┃
+{P}┃ {C}--profile {G}0                 {P}# {B}Main profile                                                                               {P}┃
+{P}┃ {C}--rc {G}0                      {P}# {B}CRF rate control                                                                           {P}┃
+{P}┃ {C}--width {B}<>                  {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--height {B}<>                 {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--fps-num                   {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--fps-denom                 {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--color-primaries           {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--transfer-characteristics  {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--matrix-coefficients       {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--color-range               {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--chroma-sample-position    {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--mastering-display         {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--content-light             {P}# {B}Auto-parsed                                                                                {P}┃
+{P}┃ {C}--frames                    {P}# {B}Auto-parsed                                                                                {P}┃
+{P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
+
+  {P} {W}Colour/HDR go in; SVT-AV2 does not signal them yet (mkv track carries them)
+
+
+{P}▌ {C}3.3  {Y}AVM
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 {P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -824,7 +857,7 @@
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}3.3  {Y}VVENC
+{P}▌ {C}3.4  {Y}VVENC
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 {P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -859,7 +892,7 @@
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}3.4  {Y}X265
+{P}▌ {C}3.5  {Y}X265
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 {P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -899,7 +932,7 @@
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}3.5  {Y}X264
+{P}▌ {C}3.6  {Y}X264
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 {P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮

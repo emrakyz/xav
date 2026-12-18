@@ -56,7 +56,7 @@ extern __imp_CreateThread
 
 global xav_svt_drain_go
 xav_svt_drain_go:
-    lea    r10, [rel states]
+    lea    r10, [rel xav_svt_states]
     shl    rcx, S_SHIFT
     add    r10, rcx
     mov    [r10+S_OUT], r8
@@ -96,7 +96,7 @@ global xav_svt_drain_wait
 xav_svt_drain_wait:
     push   rbx
     sub    rsp, 32
-    lea    rbx, [rel states]
+    lea    rbx, [rel xav_svt_states]
     shl    rcx, S_SHIFT
     add    rbx, rcx
     mov    qword [rbx+S_EOS], 1
@@ -114,7 +114,7 @@ xav_svt_drain_tick:
     push   rbx
     push   r12
     sub    rsp, 40
-    lea    rbx, [rel states]
+    lea    rbx, [rel xav_svt_states]
     shl    rcx, S_SHIFT
     lea    r12, [rbx+rcx]
 .slot:
@@ -210,5 +210,6 @@ align 64
 
 SECTION .bss
     alignb 128
-states:
+global xav_svt_states
+xav_svt_states:
     resb 128 * 512

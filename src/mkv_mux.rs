@@ -49,10 +49,10 @@ use crate::{
     progs::ProgsBar,
     thread::{available_parallelism, scope, sleep},
 };
-#[cfg(feature = "avm")]
+#[cfg(any(feature = "avm", feature = "svtav2"))]
 use crate::{
     av2_parse::{config as av2_config, parse as av2_parse},
-    encoder::Encoder::Avm,
+    encoder::Encoder::{Avm, SvtAv2},
 };
 
 #[inline]
@@ -187,8 +187,8 @@ pub fn mux_mkv(
         displays,
         codec_private,
     } = match encoder {
-        #[cfg(feature = "avm")]
-        Avm => prep_av2(paths, inf)?,
+        #[cfg(any(feature = "avm", feature = "svtav2"))]
+        SvtAv2 | Avm => prep_av2(paths, inf)?,
         _ if is_nal => {
             if vary {
                 prep_nal::<true>(paths, inf, encoder)?
@@ -448,7 +448,7 @@ fn prep_av1(paths: &[PathBuf], inf: &VidInf) -> Result<Prep, Xerr> {
 
 // AV2 has no codec-private; decoder config is the sequence header
 // content interp OBU that precede the first coded frame carried as is
-#[cfg(feature = "avm")]
+#[cfg(any(feature = "avm", feature = "svtav2"))]
 #[cold]
 #[inline(never)]
 fn prep_av2(paths: &[PathBuf], inf: &VidInf) -> Result<Prep, Xerr> {

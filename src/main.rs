@@ -24,8 +24,6 @@ use core::{
 #[cfg(any(not(target_os = "linux"), test))]
 use std::{env::args as env_args, panic::set_hook};
 
-#[cfg(all(feature = "vship", feature = "avm"))]
-use crate::encoder::Encoder::Avm;
 #[cfg(unix)]
 use crate::process::{Command, Stdio};
 #[cfg(all(target_os = "linux", not(test)))]
@@ -56,7 +54,7 @@ mod annexb;
 #[cfg(feature = "vship")]
 mod atofu;
 mod audio;
-#[cfg(feature = "avm")]
+#[cfg(any(feature = "avm", feature = "svtav2"))]
 mod av2_parse;
 #[cfg(feature = "avm")]
 mod avm;
@@ -70,6 +68,8 @@ mod copy;
 mod crop;
 #[cfg(feature = "vship")]
 mod dav1d;
+#[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+mod dav2d;
 mod dec;
 mod enc;
 mod encoder;
@@ -107,6 +107,10 @@ mod progs;
 mod scal;
 mod scd;
 mod svt;
+#[cfg(feature = "svtav2")]
+mod svt2;
+#[cfg(feature = "svtav2")]
+mod svt2err;
 mod svterr;
 mod sync;
 #[cfg(target_os = "linux")]
@@ -154,8 +158,6 @@ use paramerr::val;
 use scd::fd_scenes;
 #[cfg(feature = "vship")]
 use vship::{Disp, load_disp};
-#[cfg(all(feature = "vship", feature = "vvenc"))]
-use vvenc::VVENC_MAX_QP;
 #[cfg(target_os = "linux")]
 use y4m::vspipe_resume;
 use y4m::{PipeReader, init_pipe, is_pipe};
@@ -214,8 +216,12 @@ const fn wmax(a: usize, b: usize) -> usize {
 const VW: usize = {
     let w = wmax(env!("XAV_V_XAV").len(), env!("XAV_V_SVT").len());
     let w = wmax(w, env!("XAV_V_DAV1D").len());
+    #[cfg(feature = "svtav2")]
+    let w = wmax(w, env!("XAV_V_SVT2").len());
     #[cfg(feature = "avm")]
     let w = wmax(w, env!("XAV_V_AVM").len());
+    #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+    let w = wmax(w, env!("XAV_V_DAV2D").len());
     #[cfg(feature = "vvenc")]
     let w = wmax(w, env!("XAV_V_VVENC").len());
     #[cfg(feature = "x265")]
@@ -232,6 +238,8 @@ const VW: usize = {
 };
 
 const ENC_NAMES: &[&str] = &[
+    #[cfg(feature = "svtav2")]
+    "svt-av2",
     #[cfg(feature = "avm")]
     "avm",
     #[cfg(feature = "vvenc")]
@@ -282,8 +290,12 @@ fn print_help() {
     println!("{C}XAV:         {G}{:<VW$}  {B}{}{N}", env!("XAV_V_XAV"), env!("XAV_D_XAV"));
     println!("{C}SVT-AV1:     {G}{:<VW$}  {B}{}{N}", env!("XAV_V_SVT"), env!("XAV_D_SVT"));
     println!("{C}DAV1D:       {G}{:<VW$}  {B}{}{N}", env!("XAV_V_DAV1D"), env!("XAV_D_DAV1D"));
+    #[cfg(feature = "svtav2")]
+    println!("{C}SVT-AV2:     {G}{:<VW$}  {B}{}{N}", env!("XAV_V_SVT2"), env!("XAV_D_SVT2"));
     #[cfg(feature = "avm")]
     println!("{C}AVM:         {G}{:<VW$}  {B}{}{N}", env!("XAV_V_AVM"), env!("XAV_D_AVM"));
+    #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
+    println!("{C}DAV2D:       {G}{:<VW$}  {B}{}{N}", env!("XAV_V_DAV2D"), env!("XAV_D_DAV2D"));
     #[cfg(feature = "vvenc")]
     println!("{C}VVENC:       {G}{:<VW$}  {B}{}{N}", env!("XAV_V_VVENC"), env!("XAV_D_VVENC"));
     #[cfg(all(feature = "vvenc", feature = "vship"))]
@@ -524,21 +536,20 @@ fn parse_args_loop(args: &[String]) -> Result<Args, Xerr> {
     #[cfg(feature = "vship")]
     let tq = match tq {
         Some(t) => {
-            #[cfg(feature = "avm")]
-            if encoder == Avm {
-                return Err("Target quality is not supported by avm".into());
-            }
             let r = val_range(&t, "-t/--tq")?;
+            let (step, def, max) = encoder.tq_grid();
+            // defaults are on the grid & in range by construction: only a given -f is checked
             let q = match qp_range {
-                Some(ref q) => val_range(q, "-f/--qp")?,
-                None => [8.0, 48.0],
+                Some(ref q) => {
+                    let q = val_range(q, "-f/--qp")?;
+                    val_grid(q, step)?;
+                    if q[1] > max {
+                        return Err(format!("-f/--qp range must be within 0-{max}").into());
+                    }
+                    q
+                }
+                None => def,
             };
-            let step = encoder.qp_step();
-            val_grid(q, step)?;
-            #[cfg(feature = "vvenc")]
-            if encoder == Encoder::Vvenc && q[1] > VVENC_MAX_QP as f32 {
-                return Err(format!("vvenc: -f/--qp range must be within 0-{VVENC_MAX_QP}").into());
-            }
             if has_rc(&params) || alt_param.as_deref().is_some_and(has_rc) {
                 return Err(
                     "-p and -P must not set CRF/QP in target-quality mode: CRF is chosen \

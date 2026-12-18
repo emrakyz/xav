@@ -306,6 +306,7 @@ impl Tracker {
 
     #[cfg(any(
         feature = "vship",
+        feature = "svtav2",
         feature = "avm",
         feature = "vvenc",
         feature = "x264",

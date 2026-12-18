@@ -27,7 +27,8 @@ fn pad(v: &mut Vec<u16>) {
     }
 }
 
-pub fn parse_chunks(buf: &[u8]) -> (Vec<TqChunkLine>, Vec<(f32, f32, u64)>) {
+// Q: av2 writes its q-index as int; rides with the uints (atou), no atof2
+pub fn parse_chunks<const Q: bool>(buf: &[u8]) -> (Vec<TqChunkLine>, Vec<(f32, f32, u64)>) {
     let flen = buf.len().saturating_sub(16);
     let base0 = buf.as_ptr();
     let mut out = Vec::new();
@@ -53,7 +54,9 @@ pub fn parse_chunks(buf: &[u8]) -> (Vec<TqChunkLine>, Vec<(f32, f32, u64)>) {
         }
         let last_nl = nls[nl - 1] as usize;
         uo.clear();
-        f2o.clear();
+        if !Q {
+            f2o.clear();
+        }
         f4o.clear();
         ns.clear();
         let mut ni = 0;
@@ -70,38 +73,47 @@ pub fn parse_chunks(buf: &[u8]) -> (Vec<TqChunkLine>, Vec<(f32, f32, u64)>) {
             ns.push((cnt - 6) / 3);
             for j in 0..cnt {
                 let off = num[ls + j];
-                let cat = if j < 3 {
-                    0u8
-                } else if j >= cnt - 3 {
-                    [1u8, 2, 0][j - (cnt - 3)]
+                if Q {
+                    // qindex & size are uints, score = float
+                    if j >= 3 && (j - 3) % 3 == 1 {
+                        f4o.push(off);
+                    } else {
+                        uo.push(off);
+                    }
                 } else {
-                    [1u8, 2, 0][(j - 3) % 3]
-                };
-                match cat {
-                    0 => uo.push(off),
-                    1 => f2o.push(off),
-                    _ => f4o.push(off),
+                    let cat = if j < 3 { 0u8 } else { [1u8, 2, 0][(j - 3) % 3] };
+                    match cat {
+                        0 => uo.push(off),
+                        1 => f2o.push(off),
+                        _ => f4o.push(off),
+                    }
                 }
             }
         }
         pad(&mut uo);
-        pad(&mut f2o);
+        if !Q {
+            pad(&mut f2o);
+        }
         pad(&mut f4o);
         #[expect(clippy::uninit_vec, reason = "batch kernels fill every slot")]
         unsafe {
             uv.clear();
             uv.reserve(uo.len());
             uv.set_len(uo.len());
-            f2v.clear();
-            f2v.reserve(f2o.len());
-            f2v.set_len(f2o.len());
+            if !Q {
+                f2v.clear();
+                f2v.reserve(f2o.len());
+                f2v.set_len(f2o.len());
+            }
             f4v.clear();
             f4v.reserve(f4o.len());
             f4v.set_len(f4o.len());
         }
         unsafe {
             atou_batch(wbase, uo.as_ptr(), uo.len(), uv.as_mut_ptr());
-            atof2_batch(wbase, f2o.as_ptr(), f2o.len(), f2v.as_mut_ptr());
+            if !Q {
+                atof2_batch(wbase, f2o.as_ptr(), f2o.len(), f2v.as_mut_ptr());
+            }
             atof4_batch(wbase, f4o.as_ptr(), f4o.len(), f4v.as_mut_ptr());
         }
         let mut ui = 0;
@@ -109,21 +121,38 @@ pub fn parse_chunks(buf: &[u8]) -> (Vec<TqChunkLine>, Vec<(f32, f32, u64)>) {
         let mut gi = 0;
         for &n in &ns {
             let po = tri.len();
-            for k in 0..n {
-                tri.push((f2v[fi + k], f4v[gi + k], uv[ui + 3 + k]));
+            if Q {
+                for k in 0..n {
+                    tri.push((uv[ui + 3 + 2 * k] as f32, f4v[gi + k], uv[ui + 4 + 2 * k]));
+                }
+                out.push(TqChunkLine {
+                    id: uv[ui] as usize,
+                    r: uv[ui + 1] as usize,
+                    f: uv[ui + 2] as usize,
+                    po,
+                    pn: n,
+                    fc: uv[ui + 3 + 2 * n] as f32,
+                    fs: f4v[gi + n],
+                    fz: uv[ui + 4 + 2 * n],
+                });
+                ui += 3 + 2 * n + 2;
+            } else {
+                for k in 0..n {
+                    tri.push((f2v[fi + k], f4v[gi + k], uv[ui + 3 + k]));
+                }
+                out.push(TqChunkLine {
+                    id: uv[ui] as usize,
+                    r: uv[ui + 1] as usize,
+                    f: uv[ui + 2] as usize,
+                    po,
+                    pn: n,
+                    fc: f2v[fi + n],
+                    fs: f4v[gi + n],
+                    fz: uv[ui + 3 + n],
+                });
+                ui += 3 + n + 1;
+                fi += n + 1;
             }
-            out.push(TqChunkLine {
-                id: uv[ui] as usize,
-                r: uv[ui + 1] as usize,
-                f: uv[ui + 2] as usize,
-                po,
-                pn: n,
-                fc: f2v[fi + n],
-                fs: f4v[gi + n],
-                fz: uv[ui + 3 + n],
-            });
-            ui += 3 + n + 1;
-            fi += n + 1;
             gi += n + 1;
         }
         wstart += last_nl + 1;
