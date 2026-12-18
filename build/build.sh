@@ -348,7 +348,7 @@ clone_phase() {
     ((mode_choice == 1)) && [[ "${HW}" == cuda && ! -d "${BUILD_DIR}/cuda" ]] && { fetch_cuda & }
     ((ENC_ON[svtav2])) && clone_async "${BUILD_DIR}/SVT-AV2" "https://github.com/AOMediaCodec/SVT-AV2" "--filter=blob:none"
     ((mode_choice == 1 && (ENC_ON[svtav2] || ENC_ON[avm]))) && clone_async "${BUILD_DIR}/dav2d" "https://code.videolan.org/videolan/dav2d.git" "--filter=blob:none"
-    ((ENC_ON[avm])) && clone_async "${BUILD_DIR}/avm" "https://github.com/AOMediaCodec/avm" "--filter=blob:none --branch av2-enc"
+    ((ENC_ON[avm])) && clone_async "${BUILD_DIR}/avm" "https://github.com/AOMediaCodec/avm" "--filter=blob:none --branch main"
     ((ENC_ON[vvenc])) && clone_async "${BUILD_DIR}/vvenc" "https://github.com/fraunhoferhhi/vvenc" "--depth 1"
     ((ENC_ON[vvenc] && mode_choice == 1)) && clone_async "${BUILD_DIR}/vvdec" "https://github.com/fraunhoferhhi/vvdec" "--depth 1"
     ((ENC_ON[x265])) && clone_async "${BUILD_DIR}/x265_git" "https://bitbucket.org/multicoreware/x265_git" "--depth 1"
