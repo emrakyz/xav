@@ -660,6 +660,10 @@ function build_ffmpeg {
 #endif\
 ' libavutil/hwcontext_vulkan.c
 
+    # static only, avcodec & avformat copies of avutil vulkan.c & file_open.c clash in own lto
+    sedx '/^OBJS-.(CONFIG_VULKAN) .*+= vulkan\.o vulkan_video\.o$/s/ vulkan\.o / /' libavcodec/Makefile
+    sedx '/^OBJS-.(HAVE_LIBC_MSVCRT) *+= file_open\.o$/d' libavcodec/Makefile libavformat/Makefile
+
     # av_get_cpu_flags() as consts; init code folds
     # untaken tiers lose their ref. slow gather stays runtime in
     # out of line probe; const wrapper inlines in every init

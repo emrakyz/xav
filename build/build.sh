@@ -112,7 +112,8 @@ handle_int() {
 # drain jobs, inc. descendants; freeze b4 enumerate
 # prevent late forks; no logs stay
 handle_exit() {
-    trap '' INT TERM HUP
+    # ERR too; set -E procsubs inherit traps (pgrep miss)
+    trap '' INT TERM HUP ERR
 
     local pids i
     mapfile -t pids < <(jobs -p)
@@ -537,6 +538,10 @@ build_ffmpeg() {
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
 #endif\
 ' libavutil/hwcontext_vulkan.c
+
+    # static only, avcodec & avformat copies of avutil vulkan.c & file_open.c clash in own lto
+    sedx '/^OBJS-.(CONFIG_VULKAN) .*+= vulkan\.o vulkan_video\.o$/s/ vulkan\.o / /' libavcodec/Makefile
+    sedx '/^OBJS-.(HAVE_LIBC_MSVCRT) *+= file_open\.o$/d' libavcodec/Makefile libavformat/Makefile
 
     # av_get_cpu_flags() as consts; init code folds
     # untaken tiers lose their ref. slow gather stays runtime in
