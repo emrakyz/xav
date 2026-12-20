@@ -11,9 +11,9 @@ use crate::annexb::{AnnexbDec, PAD};
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 use crate::dav2d::Dav2dDec;
 #[cfg(feature = "x264")]
-use crate::ffms::AV_CODEC_ID_H264;
+use crate::source::AV_CODEC_ID_H264;
 #[cfg(feature = "x265")]
-use crate::ffms::AV_CODEC_ID_HEVC;
+use crate::source::AV_CODEC_ID_HEVC;
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::fmath::{FloatExt as _, Powf as _};
 #[cfg(feature = "vvenc")]

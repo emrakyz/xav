@@ -16,7 +16,7 @@ use crate::{
 };
 use crate::{
     error::fatal,
-    ffms::bad_fmt,
+    source::bad_fmt,
     io::{BufRead as _, BufReader, IsPipe as _, Read as _, Stdin, stdin},
 };
 

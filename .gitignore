@@ -4,6 +4,7 @@
 !/asm/
 !/.cargo/
 /.cargo/config.toml
+/.cargo/*.json
 !.rustfmt.toml
 !/build/
 !Cargo.toml

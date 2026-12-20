@@ -15,7 +15,7 @@ use core::{
 
 use crate::{
     error::{Xerr, Xerr::Msg, fatal},
-    ffms::VidInf,
+    source::VidInf,
     fs::read_to_string,
     vship::{
         VshipChromaLocation::{Left, TopLeft},

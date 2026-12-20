@@ -10,7 +10,7 @@ use core::mem::size_of;
 use core::{fmt::Arguments, ptr::copy_nonoverlapping};
 
 #[cfg(any(feature = "x264", feature = "x265"))]
-use crate::ffms::gcd;
+use crate::source::gcd;
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::fmath::FloatExt as _;
 #[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
@@ -31,7 +31,7 @@ use crate::util::assume_unreachable;
 use crate::vvenc::VVENC_MAX_QP;
 use crate::{
     Encoder::{Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
-    ffms::{Mastering, VidInf},
+    source::{Mastering, VidInf},
     svt::{
         ChromaPoints, ContentLightLevel, EbSvtAv1EncConfiguration, MasteringDisplayInfo,
         svt_av1_enc_parse_parameter,

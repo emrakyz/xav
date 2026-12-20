@@ -11,7 +11,7 @@ use crate::{
     chan::{Semaphore, sem_acq, sem_release},
     chunk::{Chunk, MAX_CHNK_FRAMES},
     error::fatal,
-    ffms::{
+    source::{
         DecStrat,
         DecStrat::{
             B8Crop, B8CropFast, B8Fast, B8Stride, B10Crop, B10CropFast, B10CropFastRem, B10CropRem,

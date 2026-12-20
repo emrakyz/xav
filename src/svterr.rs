@@ -220,7 +220,7 @@ fn check_param(name: &str, key: &str, val: &str) -> Result<(), Xerr> {
                 key,
                 val,
                 1,
-                5,
+                6,
                 format_args!(
                     "{Y}lp must be between 1 and 5 and it is the level of parallelism (it is not \
                      the number of cores/threads used). It adapts the per-worker CPU usage based \

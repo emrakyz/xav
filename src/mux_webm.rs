@@ -8,7 +8,7 @@ use crate::{
     audio::AuStream,
     byte_range::ByteRange,
     error::Xerr,
-    ffms::VidInf,
+    source::VidInf,
     mkv::{
         ebml::vint_size as vint_len,
         element::{id_size as id_len, uint_size as uint_len},

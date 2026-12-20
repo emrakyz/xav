@@ -1,4 +1,4 @@
-use std::{env, error::Error, fs, path::Path, process::Command};
+use std::{env, error::Error, fs, path::Path, process::Command, slice};
 
 const SYS_PATHS: [&str; 6] = [
     "/usr/lib64",
@@ -449,13 +449,6 @@ fn check_dav2d_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         .ok_or_else(|| "dav2d public struct layout changed: update src/dav2d.rs".into())
 }
 
-#[cfg(any(
-    feature = "svtav2",
-    feature = "avm",
-    feature = "vvenc",
-    feature = "x264",
-    feature = "x265"
-))]
 fn src_file(name: &str, src: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     let probe = format!("{}/{name}", env::var("OUT_DIR")?);
     fs::write(&probe, src)?;
@@ -789,11 +782,30 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     stamp_versions(&home)?;
     build_asm()?;
 
-    println!("cargo:rustc-link-search=native={home}/.local/src/FFmpeg/install/lib");
-    println!("cargo:rustc-link-search=native={home}/.local/src/dav1d/install/lib");
+    println!("cargo:rerun-if-env-changed=XAV_PGO");
+    println!("cargo:rustc-check-cfg=cfg(xav_pgo)");
+    let pgo = env::var("XAV_PGO").ok();
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let stage_dir = |repo: &str, file: &str, done: &str| {
+        let dir = format!("{home}/.local/src/{repo}/pgo");
+        if pgo.is_some() && Path::new(&format!("{dir}/{file}")).exists() {
+            dir
+        } else {
+            format!("{home}/.local/src/{repo}{done}")
+        }
+    };
+
+    let ff = format!("{home}/.local/src/FFmpeg/install/lib");
+    let ff_pgo = stage_dir("FFmpeg", &lib("avcodec"), "/install/lib");
+    if ff_pgo != ff {
+        // pgo stage ffmpeg all in avcodec; install/lib others empty
+        println!("cargo:rustc-link-search=native={ff_pgo}");
+    }
+    println!("cargo:rustc-link-search=native={ff}");
+    let dav1d_dir = stage_dir("dav1d", "libdav1d.a", "/install/lib");
+    println!("cargo:rustc-link-search=native={dav1d_dir}");
     // not version stamped; rebuilt would not be relinked
     println!("cargo:rerun-if-changed={home}/.local/src/FFmpeg/install/lib");
-    println!("cargo:rerun-if-changed={home}/.local/src/opus/install/lib");
 
     println!("cargo:rustc-link-lib=static=swresample");
     println!("cargo:rustc-link-lib=static=avformat");
@@ -808,31 +820,81 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         println!("cargo:rerun-if-changed={home}/.local/src/vulkan/install/lib");
     }
 
-    fd_static_libs(
-        &[format!("{home}/.local/src/opus/install/lib")],
-        &lib("opus"),
-    );
+    let opus_dir = stage_dir("opus", &lib("opus"), "/install/lib");
+    fd_static_libs(slice::from_ref(&opus_dir), &lib("opus"));
     println!("cargo:rustc-link-lib=static=opus");
-
-    fd_static_libs(
-        &[format!("{home}/.local/src/SVT-AV1/Bin/Release")],
-        &lib("SvtAv1Enc"),
-    );
+    println!("cargo:rerun-if-changed={opus_dir}/{}", lib("opus"));
+    let svt_dir = stage_dir("SVT-AV1", &lib("SvtAv1Enc"), "/Bin/Release");
+    fd_static_libs(slice::from_ref(&svt_dir), &lib("SvtAv1Enc"));
     println!("cargo:rustc-link-lib=static=SvtAv1Enc");
+    println!("cargo:rerun-if-changed={svt_dir}/{}", lib("SvtAv1Enc"));
+    if let Some(stage) = pgo.as_deref() {
+        println!("cargo:rustc-cfg=xav_pgo");
+        println!("cargo:rerun-if-env-changed=XAV_PGO_FRAMES");
+        println!("cargo:rerun-if-env-changed=XAV_PGO_RES");
+        let res = env::var("XAV_PGO_RES")?;
+        let (w, h) = res.split_once('x').ok_or("XAV_PGO_RES: WxH")?;
+        let (n, w, h): (usize, u32, u32) =
+            (env::var("XAV_PGO_FRAMES")?.parse()?, w.parse()?, h.parse()?);
+        fs::write(
+            format!("{}/pgo.rs", env::var("OUT_DIR")?),
+            format!("const FRAMES: usize = {n};\nconst W: u32 = {w};\nconst H: u32 = {h};\n"),
+        )?;
+        let flag = if stage == "cs" {
+            "-fcs-profile-generate"
+        } else {
+            "-fprofile-generate"
+        };
+        // profile kind (ir/cs) var comes only from flagged compiles, never lto cs passes
+        let stub = format!("{}/xav_pgo.o", env::var("OUT_DIR")?);
+        let mut cc = Command::new("clang");
+        if msvc {
+            cc.arg("--target=x86_64-pc-windows-msvc");
+        }
+        let c = src_file("xav_pgo.c", "")?;
+        if !cc
+            .args(["-O3", "-flto=full", flag, "-c", &c, "-o", &stub])
+            .status()?
+            .success()
+        {
+            return Err("pgo stub: clang failed".into());
+        }
+        println!("cargo:rustc-link-arg={stub}");
+        if msvc {
+            // lld-link direct, no driver adds runtime
+            let out = Command::new("clang")
+                .args([
+                    "--target=x86_64-pc-windows-msvc",
+                    "-rtlib=compiler-rt",
+                    "-print-libgcc-file-name",
+                ])
+                .output()?;
+            let rt = String::from_utf8(out.stdout)?
+                .trim()
+                .replace("builtins", "profile");
+            println!("cargo:rustc-link-arg={rt}");
+            println!("cargo:rustc-link-arg=/include:__llvm_profile_runtime");
+        } else {
+            // driver adds runtime
+            println!("cargo:rustc-link-arg={flag}");
+        }
+    }
 
     #[cfg(feature = "svtav2")]
     {
-        let svt2_dir = format!("{home}/.local/src/SVT-AV2/Bin/Release");
-        if !Path::new(&format!("{svt2_dir}/{}", lib("svtav2"))).exists() {
-            return Err(format!("{svt2_dir}/{} not found", lib("svtav2")).into());
+        let svt2_dir = stage_dir("SVT-AV2", &lib("svtav2"), "/Bin/Release");
+        let svt2_lib = format!("{svt2_dir}/{}", lib("svtav2"));
+        if !Path::new(&svt2_lib).exists() {
+            return Err(format!("{svt2_lib} not found").into());
         }
+        println!("cargo:rerun-if-changed={svt2_lib}");
         println!("cargo:rustc-link-search=native={svt2_dir}");
         println!("cargo:rustc-link-lib=static=svtav2");
     }
 
     #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
     {
-        let dav2d_dir = format!("{home}/.local/src/dav2d/install/lib");
+        let dav2d_dir = stage_dir("dav2d", "libdav2d.a", "/install/lib");
         if !Path::new(&format!("{dav2d_dir}/libdav2d.a")).exists() {
             return Err(format!("{dav2d_dir}/libdav2d.a not found").into());
         }
@@ -852,16 +914,18 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     #[cfg(feature = "vvenc")]
     {
-        let vvenc_dir = format!("{home}/.local/src/vvenc/lib/release-static");
-        if !Path::new(&format!("{vvenc_dir}/{}", lib("vvenc"))).exists() {
-            return Err(format!("{vvenc_dir}/{} not found", lib("vvenc")).into());
+        let vvenc_dir = stage_dir("vvenc", &lib("vvenc"), "/lib/release-static");
+        let vvenc_lib = format!("{vvenc_dir}/{}", lib("vvenc"));
+        if !Path::new(&vvenc_lib).exists() {
+            return Err(format!("{vvenc_lib} not found").into());
         }
+        println!("cargo:rerun-if-changed={vvenc_lib}");
         println!("cargo:rustc-link-search=native={vvenc_dir}");
         println!("cargo:rustc-link-lib=static=vvenc");
 
         #[cfg(feature = "vship")]
         {
-            let vvdec_dir = format!("{home}/.local/src/vvdec/lib/release-static");
+            let vvdec_dir = stage_dir("vvdec", &lib("vvdec"), "/lib/release-static");
             if !Path::new(&format!("{vvdec_dir}/{}", lib("vvdec"))).exists() {
                 return Err(format!("{vvdec_dir}/{} not found", lib("vvdec")).into());
             }
@@ -872,20 +936,24 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
     #[cfg(feature = "x265")]
     {
-        let x265_dir = format!("{home}/.local/src/x265_git/source/build-xav");
-        if !Path::new(&format!("{x265_dir}/{}", lib("x265"))).exists() {
-            return Err(format!("{x265_dir}/{} not found", lib("x265")).into());
+        let x265_dir = stage_dir("x265_git", &lib("x265"), "/source/build-xav");
+        let x265_lib = format!("{x265_dir}/{}", lib("x265"));
+        if !Path::new(&x265_lib).exists() {
+            return Err(format!("{x265_lib} not found").into());
         }
+        println!("cargo:rerun-if-changed={x265_lib}");
         println!("cargo:rustc-link-search=native={x265_dir}");
         println!("cargo:rustc-link-lib=static=x265");
     }
 
     #[cfg(feature = "x264")]
     {
-        let x264_dir = format!("{home}/.local/src/x264");
-        if !Path::new(&format!("{x264_dir}/libx264.a")).exists() {
-            return Err(format!("{x264_dir}/libx264.a not found").into());
+        let x264_dir = stage_dir("x264", "libx264.a", "");
+        let x264_lib = format!("{x264_dir}/libx264.a");
+        if !Path::new(&x264_lib).exists() {
+            return Err(format!("{x264_lib} not found").into());
         }
+        println!("cargo:rerun-if-changed={x264_lib}");
         println!("cargo:rustc-link-search=native={x264_dir}");
         println!("cargo:rustc-link-lib=static=x264");
     }

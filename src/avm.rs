@@ -9,7 +9,7 @@ use core::{
     str::from_utf8_unchecked,
 };
 
-use crate::{error::fatal, ffms::VidInf, sync::OnceLock};
+use crate::{error::fatal, source::VidInf, sync::OnceLock};
 
 pub const AVM_CODEC_OK: i32 = 0;
 pub const AVM_IMG_FMT_I42016: i32 = 0x902;
@@ -201,6 +201,7 @@ pub struct AvmCodecEncCfg {
     pub sframe_dist: u32,
     pub sframe_mode: u32,
     pub sframe_type: u32,
+    pub sframe_conformance_option: u32,
     pub monochrome: u32,
     pub full_still_picture_hdr: u32,
     pub enable_tcq: u32,
@@ -334,10 +335,10 @@ unsafe extern "C" {
 }
 
 // avm adds & removes members with no abi bump; build.rs holds these against its headers
-pub const AVM_CFG_SIZE: usize = 1216;
+pub const AVM_CFG_SIZE: usize = 1224;
 const AVM_OFF_END_USAGE: usize = 80;
 const AVM_OFF_KF_MODE: usize = 168;
-const AVM_OFF_TCQ: usize = 204;
+const AVM_OFF_TCQ: usize = 208;
 const _: () = {
     assert!(size_of::<AvmCodecEncCfg>() == AVM_CFG_SIZE, "avm cfg");
     assert!(

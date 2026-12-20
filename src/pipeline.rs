@@ -1,7 +1,7 @@
 #[cfg(feature = "vship")]
 use crate::progs::ProgsTrack;
 use crate::{
-    ffms::{
+    source::{
         DecStrat,
         DecStrat::{
             B8Crop, B8CropFast, B10Crop, B10CropFast, B10CropFastRem, B10CropRem, B10RawCrop,

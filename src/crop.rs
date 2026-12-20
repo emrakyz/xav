@@ -1,6 +1,6 @@
 use crate::{
     error::Xerr,
-    ffms::{VidDecoder, VidInf},
+    source::{VidDecoder, VidInf},
     path::Path,
 };
 

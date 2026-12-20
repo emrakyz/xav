@@ -28,6 +28,8 @@ use std::{env::args as env_args, panic::set_hook};
 use crate::process::{Command, Stdio};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::sync::OnceLock;
+#[cfg(not(xav_pgo))]
+use crate::thread::available_parallelism;
 use crate::{
     clk::Mono,
     encoder::Encoder::SvtAv1,
@@ -38,7 +40,6 @@ use crate::{
     },
     io::{Write as _, print_fmt, println_fmt, stdout},
     path::{Path, PathBuf},
-    thread::available_parallelism,
 };
 
 macro_rules! print {
@@ -74,7 +75,7 @@ mod dec;
 mod enc;
 mod encoder;
 mod error;
-mod ffms;
+mod source;
 #[cfg(all(target_os = "linux", not(test)))]
 mod fmath;
 mod fs;
@@ -99,6 +100,8 @@ mod opus;
 mod pack;
 mod paramerr;
 mod path;
+#[cfg(xav_pgo)]
+mod pgo;
 pub mod pipeline;
 mod plat;
 mod platform;
@@ -147,13 +150,14 @@ use chunk::{
     Chunk, Scene, chnkify, init_elapsed, load_scenes, merge_out, read_done, trans_scenes,
     val_scenes,
 };
+#[cfg(not(xav_pgo))]
 use crop::detect_crop;
 #[cfg(feature = "vship")]
 use enc::TQCtx;
 use enc::enc_all;
 use encoder::Encoder;
 use error::{IN_ALT_SCREEN, Xerr, eprint, exit, fatal, reraise, signals, winch_hook};
-use ffms::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf, vid_bytes};
+use source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf, vid_bytes};
 use paramerr::val;
 use scd::fd_scenes;
 #[cfg(feature = "vship")]
@@ -195,6 +199,8 @@ pub struct Args {
     pub sc_only: bool,
     pub hwdec: bool,
     pub scale: u8,
+    #[cfg(xav_pgo)]
+    pub crop: (u32, u32),
 }
 
 extern "C" fn restore() {
@@ -345,7 +351,7 @@ fn print_guide() {
 
 fn parse_args() -> Result<Args, Xerr> {
     let args: Vec<String> = env_args().collect();
-    match get_args(&args, true) {
+    match get_args(&args, !cfg!(xav_pgo)) {
         Ok(args) => Ok(args),
         Err(Help) => Err(Help),
         Err(e) => {
@@ -420,6 +426,8 @@ fn val_range(s: &str, name: &str) -> Result<[f32; 2], Xerr> {
     let (Some(lo), Some(hi), None) = (it.next(), it.next(), it.next()) else {
         return Err(format!("{name} requires a range: <min>-<max>").into());
     };
+    // pgo training probes chunks once, -f c-c
+    #[cfg(not(xav_pgo))]
     if lo >= hi {
         return Err(format!("{name} min must be less than max: {s}").into());
     }
@@ -576,6 +584,8 @@ fn parse_args_loop(args: &[String]) -> Result<Args, Xerr> {
         sc_only,
         hwdec,
         scale,
+        #[cfg(xav_pgo)]
+        crop: (0, 0),
         #[cfg(feature = "vship")]
         tq,
         #[cfg(feature = "vship")]
@@ -772,6 +782,9 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
 
     let canon_inp = args.inp.canonicalize()?;
     let hash = hash_inp(&canon_inp);
+    #[cfg(xav_pgo)]
+    let work_dir = args.out.with_file_name(format!(".{}", &hash[..7]));
+    #[cfg(not(xav_pgo))]
     let work_dir = args.inp.with_file_name(format!(".{}", &hash[..7]));
 
     create_dir_all(&work_dir)?;
@@ -802,8 +815,10 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
         args.disp = Some(load_disp(args.cvvdp_conf.as_deref(), &inf)?);
     }
 
-    let thr = available_parallelism() as i32;
-    let crop = detect_crop(&args.inp, &inf, thr, 1).unwrap_or((0, 0));
+    #[cfg(xav_pgo)]
+    let crop = args.crop;
+    #[cfg(not(xav_pgo))]
+    let crop = detect_crop(&args.inp, &inf, available_parallelism() as i32, 1).unwrap_or((0, 0));
     if S {
         scal::chk(&inf, crop)?;
     }
@@ -981,6 +996,12 @@ fn run() -> Result<(), Xerr> {
     let h: usize = unsafe { transmute_copy(&(exit_restore as extern "C" fn(i32))) };
     signals(h);
 
+    #[cfg(xav_pgo)]
+    if let Some(ref au) = args.au {
+        return pgo::audio(au, &args.inp, &args.out);
+    }
+    #[cfg(xav_pgo)]
+    let args = pgo::fit(args)?;
     let r = if args.scale != 0 {
         main_with_args::<true>(&args)
     } else {

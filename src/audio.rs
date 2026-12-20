@@ -21,7 +21,7 @@ use crate::{
         AuStreams::{All, Specific},
     },
     error::Xerr,
-    ffms::get_au_streams,
+    source::get_au_streams,
     fs::{File, write},
     io::{BUF as SINK, BufWriter, Write as _},
     lavf::AuDecoder,

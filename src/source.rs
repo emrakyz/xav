@@ -11,7 +11,7 @@ use crate::{
     Xerr,
     dec::{CropCalc, Geom},
     error::{Xerr::Msg, fatal},
-    ffms::DecStrat::{
+    source::DecStrat::{
         B8Crop, B8CropFast, B8Fast, B8Stride, B10Crop, B10CropFast, B10CropFastRem, B10CropRem,
         B10Fast, B10FastRem, B10Raw, B10RawCrop, B10RawCropFast, B10RawStride, B10StrideRem,
         HwNv12, HwNv12Crop, HwNv12CropTo10, HwNv12Rem, HwNv12Stride, HwNv12To10, HwNv12To10Stride,
@@ -1004,11 +1004,17 @@ pub fn merge_ranges<I: IntoIterator<Item = (i64, i64)>>(rs: I) -> Vec<(i64, i64)
     m
 }
 
-pub fn get_vidinf(path: &Path) -> Result<VidInf, Xerr> {
+#[inline(always)]
+pub fn ff_quiet() {
     unsafe {
         av_log_set_level(AV_LOG_ERROR);
         av_log_set_callback(ff_log_callback);
+    }
+}
 
+pub fn get_vidinf(path: &Path) -> Result<VidInf, Xerr> {
+    ff_quiet();
+    unsafe {
         let cpath = CString::new(path.to_str().unwrap_unchecked()).unwrap_unchecked();
         let mut fmt_ctx: *mut AVFormatContext = null_mut();
 

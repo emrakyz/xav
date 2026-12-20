@@ -14,7 +14,7 @@ use core::{
 use crate::{
     chunk::{Chunk, PRIOR_SECS},
     clk::Mono,
-    ffms::VidInf,
+    source::VidInf,
     io::{Write as _, print_fmt, stdout as io_stdout},
     thread::{JoinHandle, park_state, sleep, spawn},
 };

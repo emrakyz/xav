@@ -91,7 +91,7 @@ use crate::{
         SVT_CONF_SIZE, Tmpl, parse_svt_params, set_svt_base,
     },
     error::fatal,
-    ffms::{DecStrat, VidInf, nv12_10b, nv12_10b_rem},
+    source::{DecStrat, VidInf, nv12_10b, nv12_10b_rem},
     fs::File,
     io::{BUF as SINK, BufWriter, Write},
     pack::{

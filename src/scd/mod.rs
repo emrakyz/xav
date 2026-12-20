@@ -10,7 +10,7 @@ use alloc::{string::ToString as _, vec::Vec};
 use crate::{
     chan::SpscRing,
     error::Xerr,
-    ffms::{VidDecoder, VidInf},
+    source::{VidDecoder, VidInf},
     fs::write as fs_write,
     path::Path,
     progs::ProgsBar,

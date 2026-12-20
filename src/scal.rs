@@ -11,7 +11,7 @@ use crate::{
     chunk::Chunk,
     dec::Bufs,
     error::{Xerr, fatal},
-    ffms::{
+    source::{
         DecStrat::{self, B10Fast, B10FastRem, B10Raw, B10RawStride, B10StrideRem},
         VidDecoder, VidInf,
     },
