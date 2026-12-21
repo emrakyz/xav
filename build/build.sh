@@ -1086,7 +1086,7 @@ pgo_tag() {
     case "${1-}" in
         "") echo "cs-pgo ${cs_pgo}, ${v}, ${a}" ;;
         opus) echo "cs-pgo ${cs_pgo}, ${a}" ;;
-        FFmpeg) echo "cs-pgo ${cs_pgo}, sintel avc" ;;
+        FFmpeg) echo "cs-pgo ${cs_pgo}, sintel avc & hevc" ;;
         *) echo "cs-pgo ${cs_pgo}, ${v}, -p ${pgo_params[${ENC_OF[${PROBE_OF[${1}]:-${1}}]}]}" ;;
     esac
 }
@@ -1109,12 +1109,14 @@ reap() {
     [[ ! -v pid ]]
 }
 
-# sintel iso, 00000.m2ts 61s @ 5m05.62s (pat before keyframe)
 pgo_bd() {
+    local u=https://github.com/emrakyz/xav-test-files/releases/download/sintelv1 p="${BUILD_DIR}/pgo"
     loginf b "Downloading PGO training Blu-ray"
     log_to bd
-    curl -fL -r 578773248-704740991 -o "${BUILD_DIR}/pgo/a.m2ts" \
-        https://download.blender.org/durian/movies/Sintel-Bluray.iso
+    curl -fL --output-dir "${p}" --remote-name-all "${u}/a.mp4" "${u}/a.mkv"
+    [[ "$(sha256sum < "${p}/a.mp4")" == "82172ed14d0177bd9b7ee9faad5f7f988abbafa700d1a51bd54451450cfc9e96  -" &&
+        "$(sha256sum < "${p}/a.mkv")" == "ff39b9be1083731ad5e633defe36b308a489d8679767bd0b1005ddf568fcf816  -" ]] ||
+        die "PGO Blu-ray download corrupt"
     rm -f "${logfile}"
 }
 
@@ -1123,11 +1125,13 @@ pgo_run() {
     local stage="${1}" t e i m k c par p="${BUILD_DIR}/pgo" au=("${pgo_audio[@]}") tqa=()
     local -x LLVM_PROFILE_FILE="${p}/${stage}-%p.profraw"
     shift
-    ((${#au[@]})) || au=("${p}/a.m2ts")
+    ((${#au[@]})) || au=("${p}/a.mp4")
     for t in "${pgo_runs[@]}"; do
         case "${t}" in
             FFmpeg)
-                "${XAV_BIN}" --sc-only -s "${p}/FFmpeg-${stage}_scd.txt" "${p}/a.m2ts" "${p}/FFmpeg-${stage}.mkv"
+                for i in a.mp4 a.mkv; do
+                    "${XAV_BIN}" --sc-only -s "${p}/FFmpeg-${stage}-${i}_scd.txt" "${p}/${i}" "${p}/FFmpeg-${stage}.mkv"
+                done
                 ;;
             opus)
                 for ((i = 0; i < ${#au[@]}; i++)); do
@@ -1146,12 +1150,12 @@ pgo_run() {
                     par+=" ${k} ${c}"
                 fi
                 for ((i = 1; i <= ${#}; i++)); do
-                    "${XAV_BIN}" -e "${e}" -p "${par}" "${tqa[@]}" -s "${p}/${e}-${stage}-${i}_scd.txt" "${!i}" \
+                    "${XAV_BIN}" -e "${e}" -p "${par}" "${tqa[@]}" -s "${p}/scd.txt" "${!i}" \
                         "${p}/${e}-${stage}-${i}.mkv"
                 done
                 ;;
         esac
-    done
+    done > /dev/null
 }
 
 # <tree> <out> <profiles>; own functions only, named by instrumented lib counters (static -;<>/"' & colons as _)
@@ -1190,7 +1194,8 @@ pgo_final() {
 pgo_train() {
     ((${#pgo_trees[@]})) || return 0
     local p="${BUILD_DIR}/pgo" clips=("${pgo_clips[@]}") light="${base_features}" t
-    ((${#clips[@]})) || clips=("${p}/a.m2ts")
+    ((${#clips[@]})) || clips=("${p}/a.mp4")
+    printf '0\n%s\n' "${pgo_frames}" > "${p}/scd.txt"
     # training builds, running encoders only; libs hold every counter
     for t in "${pgo_runs[@]}"; do
         [[ "${t}" == SVT-AV1 || ! -v ENC_OF[${t}] ]] || light+=" --features ${ENC_OF[${t}]//-/}"
@@ -1770,7 +1775,7 @@ Usage: build/build.sh [options]          none: interactive
   --cs-pgo on|off             context-sensitive 2nd PGO pass (slower to compile) (${cs_pgo})
   --pgo-content PATH          y4m/mkv/mp4 clip or a folder of them (sintel blu-ray)
   --pgo-audio PATH            mkv/mka/mp4/m4a/m2ts/ts file or a folder of them, first 60 s (sintel blu-ray)
-  --pgo-frames N              frames per clip, 2-300 (${pgo_frames})
+  --pgo-frames N              frames per clip, 17-300, TQ needs 17+ (${pgo_frames})
   --pgo-res WxH               black bars off, then crop/downscale to it, never up (${pgo_res})
   --pgo-params-svt-av1 "..."  (${pgo_params["svt-av1"]})
   --pgo-params-svt-av2 "..."  (${pgo_params["svt-av2"]})
@@ -1842,7 +1847,7 @@ opts() {
                 ((${#pgo_audio[@]})) || die "--pgo-audio: no mkv/mka/mp4/m4a/m2ts/ts file: ${v}"
                 ;;
             pgo-frames)
-                [[ "${v}" =~ ^([2-9]|[1-9][0-9]|[12][0-9]{2}|300)$ ]] || die "--pgo-frames: 2-300"
+                [[ "${v}" =~ ^(1[7-9]|[2-9][0-9]|[12][0-9]{2}|300)$ ]] || die "--pgo-frames: 17-300"
                 pgo_frames="${v}"
                 ;;
             pgo-res)

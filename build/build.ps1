@@ -1214,7 +1214,7 @@ function pgo_tag($tree) {
     $v = "${pgo_frames} frames, ${pgo_res}, ${clips}"
     if (!$tree) { "cs-pgo ${env:cs_pgo}, ${v}, ${au}" }
     elseif ($tree -ceq 'opus') { "cs-pgo ${env:cs_pgo}, ${au}" }
-    elseif ($tree -ceq 'FFmpeg') { "cs-pgo ${env:cs_pgo}, sintel avc" }
+    elseif ($tree -ceq 'FFmpeg') { "cs-pgo ${env:cs_pgo}, sintel avc & hevc" }
     else { "cs-pgo ${env:cs_pgo}, ${v}, -p $($pgo_params[$ENC_OF[(run_of $tree)]])" }
 }
 
@@ -1229,10 +1229,19 @@ function stamp($tree, $tag) {
     [IO.File]::WriteAllText($f, $tag)
 }
 
-# sintel iso, 00000.m2ts 61s @ 5m05.62s (pat before keyframe)
 function pgo_bd {
+    $u = 'https://github.com/emrakyz/xav-test-files/releases/download/sintelv1'
+    $sums = @{
+        'a.mp4' = '82172ed14d0177bd9b7ee9faad5f7f988abbafa700d1a51bd54451450cfc9e96'
+        'a.mkv' = 'ff39b9be1083731ad5e633defe36b308a489d8679767bd0b1005ddf568fcf816'
+    }
     loginf b "Downloading PGO training Blu-ray"
-    curl -fL -r 578773248-704740991 -o "${BUILD_DIR}/pgo/a.m2ts" https://download.blender.org/durian/movies/Sintel-Bluray.iso
+    curl -fL --output-dir "${BUILD_DIR}/pgo" --remote-name-all "${u}/a.mp4" "${u}/a.mkv"
+    foreach ($f in $sums.Keys) {
+        if ((Get-FileHash -Algorithm SHA256 "${BUILD_DIR}/pgo/${f}").Hash -ne $sums[$f]) {
+            die 'PGO Blu-ray download corrupt'
+        }
+    }
 }
 
 # 1 profile/pass for all runs; libs cut own functions
@@ -1241,13 +1250,18 @@ function pgo_run($stage, $clips) {
     $env:LLVM_PROFILE_FILE = "${pd}/${stage}-%p.profraw"
     foreach ($t in $pgo_runs) {
         if ($t -ceq 'FFmpeg') {
-            & $XAV_BIN --sc-only -s "${pd}/FFmpeg-${stage}_scd.txt" "${pd}/a.m2ts" "${pd}/FFmpeg-${stage}.mkv"
+            foreach ($v in 'a.mp4', 'a.mkv') {
+                & $XAV_BIN --sc-only -s "${pd}/FFmpeg-${stage}-${v}_scd.txt" "${pd}/${v}" `
+                    "${pd}/FFmpeg-${stage}.mkv" > $null
+            }
             continue
         }
         if ($t -ceq 'opus') {
-            $au = @(if ($pgo_audio) { $pgo_audio } else { "${pd}/a.m2ts" })
+            $au = @(if ($pgo_audio) { $pgo_audio } else { "${pd}/a.mp4" })
             for ($i = 0; $i -lt $au.Count; $i++) {
-                foreach ($m in 'auto', 'norm') { & $XAV_BIN -a "${m} all" $au[$i] "${pd}/opus-${stage}-${i}-${m}.mkv" }
+                foreach ($m in 'auto', 'norm') {
+                    & $XAV_BIN -a "${m} all" $au[$i] "${pd}/opus-${stage}-${i}-${m}.mkv" > $null
+                }
             }
             continue
         }
@@ -1258,8 +1272,8 @@ function pgo_run($stage, $clips) {
         $tqa = @()
         if (tq) { $tqa = '-t', '78-82', '-f', "${q}-${q}" } else { $par += " ${k} ${q}" }
         for ($i = 0; $i -lt $clips.Count; $i++) {
-            & $XAV_BIN -e $e -p $par @tqa -s "${pd}/${e}-${stage}-${i}_scd.txt" $clips[$i] `
-                "${pd}/${e}-${stage}-${i}.mkv"
+            & $XAV_BIN -e $e -p $par @tqa -s "${pd}/scd.txt" $clips[$i] `
+                "${pd}/${e}-${stage}-${i}.mkv" > $null
         }
     }
     $env:LLVM_PROFILE_FILE = $null
@@ -1313,7 +1327,8 @@ function cut_prof($tree, $f) {
 function pgo_train {
     if (!$pgo_trees) { return }
     $pd = "${BUILD_DIR}/pgo"
-    $clips = @(if ($pgo_clips) { $pgo_clips } else { "${pd}/a.m2ts" })
+    $clips = @(if ($pgo_clips) { $pgo_clips } else { "${pd}/a.mp4" })
+    [IO.File]::WriteAllText("${pd}/scd.txt", "0`n${pgo_frames}`n")
     # training builds, running encoders only; libs hold every counter
     $light = $base_features + @($pgo_runs.Where{ $ENC_OF.ContainsKey($_) -and $_ -cne 'SVT-AV1' }.ForEach{
             '--features', $ENC_OF[$_].Replace('-', '')
@@ -1879,7 +1894,7 @@ Usage: build\build.ps1 [options]        none: interactive
   --cs-pgo on|off             context-sensitive 2nd PGO pass (slower to compile) (${env:cs_pgo})
   --pgo-content PATH          y4m/mkv/mp4 clip or a folder of them (sintel blu-ray)
   --pgo-audio PATH            mkv/mka/mp4/m4a/m2ts/ts file or a folder of them, first 60 s (sintel blu-ray)
-  --pgo-frames N              frames per clip, 2-300 (${pgo_frames})
+  --pgo-frames N              frames per clip, 17-300, TQ needs 17+ (${pgo_frames})
   --pgo-res WxH               black bars off, then crop/downscale to it, never up (${pgo_res})
   --pgo-params-svt-av1 "..."  ($($pgo_params['svt-av1']))
   --pgo-params-svt-av2 "..."  ($($pgo_params['svt-av2']))
@@ -1937,7 +1952,7 @@ function opts {
                 if (!$pgo_audio) { die "--pgo-audio: no mkv/mka/mp4/m4a/m2ts/ts file: ${v}" }
             }
             'pgo-frames' {
-                if ($v -cnotmatch '^([2-9]|[1-9][0-9]|[12][0-9]{2}|300)$') { die '--pgo-frames: 2-300' }
+                if ($v -cnotmatch '^(1[7-9]|[2-9][0-9]|[12][0-9]{2}|300)$') { die '--pgo-frames: 17-300' }
                 $script:pgo_frames = $v
             }
             'pgo-res' {
