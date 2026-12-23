@@ -402,7 +402,7 @@ clone_phase() {
     want vvdec && clone vvdec https://github.com/fraunhoferhhi/vvdec "--depth 1"
     want x265_git && clone x265_git https://bitbucket.org/multicoreware/x265_git "--depth 1"
     want x264 && clone x264 https://code.videolan.org/videolan/x264.git "--depth 1"
-    want Digital-Subband-Video-2 && clone Digital-Subband-Video-2 https://github.com/LMP88959/Digital-Subband-Video-2 "--depth 1"
+    want Digital-Subband-Video-2 && clone Digital-Subband-Video-2 https://github.com/emrakyz/Digital-Subband-Video-2 "--depth 1"
 
     local pid
     while wait -n -p pid; do :; done
@@ -764,7 +764,7 @@ dsv2_lib() {
     local f
     cd "${BUILD_DIR}/Digital-Subband-Video-2"
     mkdir -p lib obj
-    for f in bmc bs dsv dsv_decoder dsv_encoder frame hme hzcc sbt util; do
+    for f in bmc bs dsv dsv_decoder dsv_encoder frame hme hzcc sbt; do
         "${CC}" ${CFLAGS} ${1} -DDSV_MEMORY_STATS=0 -c "src/${f}.c" -o "obj/${f}.o" &
     done
     reap

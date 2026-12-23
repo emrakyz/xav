@@ -853,23 +853,22 @@ fn dec_first_frame(
         let mut pkt = av_packet_alloc();
         let mut frame = av_frame_alloc();
 
-        let mut decoded = false;
-        loop {
-            let r = av_read_frame(fmt_ctx, pkt);
-            if r < 0 {
-                break;
-            }
-            if (*pkt).stream_index != idx {
+        let decoded = loop {
+            // files shorter than the decoder's delay only give frames when drained
+            let end = av_read_frame(fmt_ctx, pkt) < 0;
+            if !end && (*pkt).stream_index != idx {
                 av_packet_unref(pkt);
                 continue;
             }
-            avcodec_send_packet(codec_ctx, pkt);
-            av_packet_unref(pkt);
-            if avcodec_receive_frame(codec_ctx, frame) == 0 {
-                decoded = true;
-                break;
+            avcodec_send_packet(codec_ctx, if end { null() } else { pkt });
+            if !end {
+                av_packet_unref(pkt);
             }
-        }
+            let got = avcodec_receive_frame(codec_ctx, frame) == 0;
+            if got || end {
+                break got;
+            }
+        };
 
         let fmeta = if decoded {
             extr_frame_meta(&*frame, par.color_space)

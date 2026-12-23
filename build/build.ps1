@@ -535,7 +535,7 @@ function clone_phase {
     if (want vvdec) { clone vvdec https://github.com/fraunhoferhhi/vvdec '--depth 1' }
     if (want x265_git) { clone x265_git https://bitbucket.org/multicoreware/x265_git '--depth 1' }
     if (want x264) { clone x264 https://code.videolan.org/videolan/x264.git '--depth 1' }
-    if (want Digital-Subband-Video-2) { clone Digital-Subband-Video-2 https://github.com/LMP88959/Digital-Subband-Video-2 '--depth 1' }
+    if (want Digital-Subband-Video-2) { clone Digital-Subband-Video-2 https://github.com/emrakyz/Digital-Subband-Video-2 '--depth 1' }
 
     while ($proc = wait_n) {
         if ($proc.ExitCode) {
@@ -904,7 +904,7 @@ function dsv2_lib($flag) {
     $null = New-Item -ItemType Directory -Force "${t}/lib", "${t}/obj"
     cd "${t}/obj"
     & ${env:CC} (-split "${env:CFLAGS} ${flag}") -DDSV_MEMORY_STATS=0 -c `
-        (-split 'bmc bs dsv dsv_decoder dsv_encoder frame hme hzcc sbt util').ForEach{ "../src/${_}.c" }
+        (-split 'bmc bs dsv dsv_decoder dsv_encoder frame hme hzcc sbt').ForEach{ "../src/${_}.c" }
     & ${env:AR} rcs ../lib/dsv2.lib (Get-ChildItem -Name *.o)
 }
 
