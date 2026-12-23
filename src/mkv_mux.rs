@@ -6,12 +6,15 @@ use core::arch::x86_64::_mm_sfence;
 use core::{
     hint::cold_path,
     mem::take,
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::fmath::FloatExt as _;
+#[cfg(windows)]
+use crate::plat::{wait_ms as futex_wait_ms, xav_plat_wake as futex_wake};
+#[cfg(target_os = "linux")]
+use crate::sys::{futex_wait_ms, futex_wake};
 use crate::{
     audio::AuStream,
     byte_range::ByteRange,
@@ -19,7 +22,6 @@ use crate::{
     copy::{Chapter, Stream, codec_map, codec_private},
     encoder::Encoder::{self, Vvenc, X264, X265},
     error::Xerr,
-    source::{AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_SUBTITLE, VidInf},
     io::print_fmt,
     lang::lang_name,
     mkv::{
@@ -47,12 +49,20 @@ use crate::{
     path::{Path, PathBuf},
     platform::{Mmap, write_mux},
     progs::ProgsBar,
-    thread::{available_parallelism, scope, sleep},
+    source::{AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_SUBTITLE, VidInf},
+    thread::{available_parallelism, scope},
 };
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 use crate::{
     av2_parse::{config as av2_config, parse as av2_parse},
     encoder::Encoder::{Avm, SvtAv2},
+};
+#[cfg(feature = "dsv2")]
+use crate::{dsv2::packet, encoder::Encoder::Dsv2};
+#[cfg(feature = "ffv1")]
+use crate::{
+    encoder::Encoder::Ffv1,
+    ffv1::{NS, codec_private as ffv1_private},
 };
 
 #[inline]
@@ -168,7 +178,7 @@ pub fn mux_mkv(
     encoder: Encoder,
     params: &str,
     aux: Aux<'_>,
-) -> Result<(), Xerr> {
+) -> Result<u64, Xerr> {
     let (enc_w, enc_h) = dims;
     let Aux {
         audio,
@@ -189,6 +199,10 @@ pub fn mux_mkv(
     } = match encoder {
         #[cfg(any(feature = "avm", feature = "svtav2"))]
         SvtAv2 | Avm => prep_av2(paths, inf)?,
+        #[cfg(feature = "dsv2")]
+        Dsv2 => prep_dsv2(paths, inf)?,
+        #[cfg(feature = "ffv1")]
+        Ffv1 => prep_ffv1(paths, inf)?,
         _ if is_nal => {
             if vary {
                 prep_nal::<true>(paths, inf, encoder)?
@@ -394,13 +408,17 @@ pub fn mux_mkv(
         maps: &maps,
         audio: &atracks,
         subs: &stracks,
-        is_nal,
+        kind: match encoder {
+            #[cfg(feature = "ffv1")]
+            Ffv1 => SLICES,
+            _ => u8::from(is_nal),
+        },
         nal_clusters: &nal_clusters,
     };
     let mut progs = ProgsBar::new();
     write_mux(out, &mux, &mut progs)?;
     println!();
-    Ok(())
+    Ok(n_bytes)
 }
 
 struct Prep {
@@ -469,6 +487,84 @@ fn prep_av2(paths: &[PathBuf], inf: &VidInf) -> Result<Prep, Xerr> {
         .ok_or("chunk holds no coded frame")?
         .slice(head)
         .to_vec();
+    Ok(Prep {
+        maps,
+        arena,
+        ranges,
+        nal_arena: Vec::new(),
+        nal_ranges: Vec::new(),
+        displays: Vec::new(),
+        codec_private,
+    })
+}
+
+// metadata packet leads each chunk; mkv keeps 1, blocks are pictures
+#[cfg(feature = "dsv2")]
+#[cold]
+#[inline(never)]
+fn prep_dsv2(paths: &[PathBuf], inf: &VidInf) -> Result<Prep, Xerr> {
+    let maps = paths
+        .iter()
+        .map(|p| Mmap::open(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut arena: Vec<ByteRange> = Vec::with_capacity(inf.frames);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(maps.len());
+    for m in &maps {
+        let buf = m.slice();
+        let start = arena.len();
+        let mut offset = unsafe { packet(buf.as_ptr()) };
+        while offset < buf.len() {
+            let len = unsafe { packet(buf.as_ptr().add(offset)) };
+            arena.push(ByteRange { offset, len });
+            offset += len;
+        }
+        ranges.push((start, arena.len() - start));
+    }
+    let head = maps.first().ok_or("no encoded chunks")?.slice();
+    let codec_private = head[..unsafe { packet(head.as_ptr()) }].to_vec();
+    Ok(Prep {
+        maps,
+        arena,
+        ranges,
+        nal_arena: Vec::new(),
+        nal_ranges: Vec::new(),
+        displays: Vec::new(),
+        codec_private,
+    })
+}
+
+#[cfg(feature = "ffv1")]
+#[inline(always)]
+const fn slices(buf: &[u8], row: usize) -> [u64; NS] {
+    unsafe { buf.as_ptr().add(row).cast::<[u64; NS]>().read() }
+}
+
+// frame count, slice table, slices in any order
+#[cfg(feature = "ffv1")]
+#[cold]
+#[inline(never)]
+fn prep_ffv1(paths: &[PathBuf], inf: &VidInf) -> Result<Prep, Xerr> {
+    const ROW: usize = size_of::<[u64; NS]>();
+    let maps = paths
+        .iter()
+        .map(|p| Mmap::open(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut arena: Vec<ByteRange> = Vec::with_capacity(inf.frames);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(maps.len());
+    for m in &maps {
+        let buf = m.slice();
+        let n = unsafe { buf.as_ptr().cast::<u64>().read() } as usize;
+        ranges.push((arena.len(), n));
+        arena.extend((0..n).map(|f| {
+            let offset = size_of::<u64>() + f * ROW;
+            let len = slices(buf, offset)
+                .iter()
+                .map(|e| e & 0xFF_FFFF)
+                .sum::<u64>() as usize;
+            ByteRange { offset, len }
+        }));
+    }
+    let codec_private = ffv1_private(paths.first().ok_or("no encoded chunks")?);
     Ok(Prep {
         maps,
         arena,
@@ -581,6 +677,12 @@ fn inline_psets(
 }
 
 const MIN_PAR: usize = 4 << 20;
+
+// frame as 1 piece, length prefixed nals, or slices
+pub const PLAIN: u8 = 0;
+pub const NAL: u8 = 1;
+#[cfg(feature = "ffv1")]
+pub const SLICES: u8 = 2;
 
 enum AudioData {
     Mapped(Mmap),
@@ -979,7 +1081,7 @@ pub struct Mux<'a> {
     pub maps: &'a [Mmap],
     audio: &'a [AudioTrack],
     subs: &'a [SubtitleTrack],
-    pub is_nal: bool,
+    pub kind: u8,
     nal_clusters: &'a [&'a [ByteRange]], // NAL byte-extents per chunk; empty for AV1
 }
 
@@ -1029,15 +1131,19 @@ impl Mux<'_> {
         let rest = unsafe { dst.get_unchecked_mut(pos..) };
         let n = self.plans.len();
         let progs = Some(progs);
-        match (self.subs_empty(), self.is_nal) {
-            (true, false) => self.build_clusters::<false, false>(rest, 0, n, progs),
-            (false, false) => self.build_clusters::<true, false>(rest, 0, n, progs),
-            (true, true) => self.build_clusters::<false, true>(rest, 0, n, progs),
-            (false, true) => self.build_clusters::<true, true>(rest, 0, n, progs),
+        match (self.subs_empty(), self.kind) {
+            (true, PLAIN) => self.build_clusters::<false, PLAIN>(rest, 0, n, progs),
+            (false, PLAIN) => self.build_clusters::<true, PLAIN>(rest, 0, n, progs),
+            #[cfg(feature = "ffv1")]
+            (true, SLICES) => self.build_clusters::<false, SLICES>(rest, 0, n, progs),
+            #[cfg(feature = "ffv1")]
+            (false, SLICES) => self.build_clusters::<true, SLICES>(rest, 0, n, progs),
+            (true, _) => self.build_clusters::<false, NAL>(rest, 0, n, progs),
+            (false, _) => self.build_clusters::<true, NAL>(rest, 0, n, progs),
         }
     }
 
-    pub fn build_clusters<const HAS_SUBS: bool, const IS_NAL: bool>(
+    pub fn build_clusters<const HAS_SUBS: bool, const KIND: u8>(
         &self,
         dst: &mut [u8],
         c0: usize,
@@ -1070,7 +1176,7 @@ impl Mux<'_> {
             let mut p_cursors = Vec::new();
             let mut s_cursors = Vec::new();
             for (r, ci) in regions {
-                self.build_cluster::<HAS_SUBS, IS_NAL>(
+                self.build_cluster::<HAS_SUBS, KIND>(
                     r,
                     ci,
                     &mut cursors,
@@ -1101,26 +1207,29 @@ impl Mux<'_> {
             batches.push(cur);
         }
 
+        let shown = progs.is_some();
         let done = AtomicUsize::new(0);
+        let end = AtomicU32::new(0);
         scope(|s| {
             for batch in batches {
-                let done = &done;
+                let (done, end) = (&done, &end);
                 s.spawn(move || {
                     let mut cursors = Vec::new();
                     let mut p_cursors = Vec::new();
                     let mut s_cursors = Vec::new();
                     for (r, ci) in batch {
-                        self.build_cluster::<HAS_SUBS, IS_NAL>(
+                        self.build_cluster::<HAS_SUBS, KIND>(
                             r,
                             ci,
                             &mut cursors,
                             &mut p_cursors,
                             &mut s_cursors,
                         );
-                        done.fetch_add(
-                            unsafe { self.clusters.get_unchecked(ci) }.len(),
-                            Ordering::Relaxed,
-                        );
+                        let n = unsafe { self.clusters.get_unchecked(ci) }.len();
+                        if done.fetch_add(n, Ordering::Relaxed) + n == total && shown {
+                            end.store(1, Ordering::Relaxed);
+                            futex_wake(end.as_ptr());
+                        }
                     }
                     // flush this batch non-temporal stores before the join publishes
                     #[cfg(target_arch = "x86_64")]
@@ -1130,9 +1239,9 @@ impl Mux<'_> {
                 });
             }
             if let Some(p) = progs.as_deref_mut() {
-                while done.load(Ordering::Relaxed) < total {
+                while end.load(Ordering::Relaxed) == 0 {
                     p.up_frames(done.load(Ordering::Relaxed), total, 0, "MUX");
-                    sleep(Duration::from_millis(30));
+                    futex_wait_ms(end.as_ptr(), 0, 30);
                 }
             }
         });
@@ -1141,7 +1250,7 @@ impl Mux<'_> {
         }
     }
 
-    fn build_cluster<const HAS_SUBS: bool, const IS_NAL: bool>(
+    fn build_cluster<const HAS_SUBS: bool, const KIND: u8>(
         &self,
         region: &mut [u8],
         ci: usize,
@@ -1151,12 +1260,12 @@ impl Mux<'_> {
     ) {
         // ci < plans.len(); per-cluster vecs are parallel
         let blocks = unsafe { *self.clusters.get_unchecked(ci) };
-        let disp: &[u32] = if IS_NAL {
+        let disp: &[u32] = if KIND == NAL {
             unsafe { self.displays.get_unchecked(ci) }
         } else {
             &[]
         };
-        let nals: &[ByteRange] = if IS_NAL {
+        let nals: &[ByteRange] = if KIND == NAL {
             unsafe { self.nal_clusters.get_unchecked(ci) }
         } else {
             &[]
@@ -1186,13 +1295,13 @@ impl Mux<'_> {
 
         if self.audio.is_empty() && (!HAS_SUBS || self.subs.is_empty()) {
             for (i, b) in blocks.iter().enumerate() {
-                let f = if IS_NAL {
+                let f = if KIND == NAL {
                     plan.base_frame + u64::from(unsafe { *disp.get_unchecked(i) })
                 } else {
                     plan.base_frame + i as u64
                 };
                 let (rel, dur) = timing(self.pts, f, plan.ts);
-                if IS_NAL {
+                if KIND == NAL {
                     let frame_nals = unsafe { nals.get_unchecked(nal_cur..nal_cur + b.offset) };
                     nal_cur += b.offset;
                     emit_nal(
@@ -1209,7 +1318,7 @@ impl Mux<'_> {
                         i == 0,
                     );
                 } else {
-                    emit_block_group(&mut sink, region, 1, b.slice(vsrc), rel, dur, i == 0);
+                    emit_frame::<KIND>(&mut sink, region, vsrc, *b, rel, dur, i == 0);
                 }
             }
             patch_crc(region, ch.crc_offset, sink.crc);
@@ -1241,13 +1350,13 @@ impl Mux<'_> {
             };
             let aux_ts = best_a_ts.min(best_s_ts);
             if vi < blocks.len() && unsafe { *self.pts.get_unchecked(dts0 + vi) } <= aux_ts {
-                let f = if IS_NAL {
+                let f = if KIND == NAL {
                     plan.base_frame + u64::from(unsafe { *disp.get_unchecked(vi) })
                 } else {
                     plan.base_frame + vi as u64
                 };
                 let (rel, dur) = timing(self.pts, f, plan.ts);
-                if IS_NAL {
+                if KIND == NAL {
                     let b = unsafe { blocks.get_unchecked(vi) };
                     let frame_nals = unsafe { nals.get_unchecked(nal_cur..nal_cur + b.offset) };
                     nal_cur += b.offset;
@@ -1265,15 +1374,8 @@ impl Mux<'_> {
                         vi == 0,
                     );
                 } else {
-                    emit_block_group(
-                        &mut sink,
-                        region,
-                        1,
-                        unsafe { blocks.get_unchecked(vi) }.slice(vsrc),
-                        rel,
-                        dur,
-                        vi == 0,
-                    );
+                    let b = unsafe { *blocks.get_unchecked(vi) };
+                    emit_frame::<KIND>(&mut sink, region, vsrc, b, rel, dur, vi == 0);
                 }
                 vi += 1;
             } else if best_a != usize::MAX && best_a_ts <= best_s_ts {
@@ -1318,12 +1420,70 @@ struct ClusterSink {
     crc: u32,
 }
 
+#[inline(always)]
+fn emit_frame<const KIND: u8>(
+    sink: &mut ClusterSink,
+    region: &mut [u8],
+    vsrc: &[u8],
+    b: ByteRange,
+    rel: i16,
+    dur: u64,
+    is_kf: bool,
+) {
+    #[cfg(feature = "ffv1")]
+    if KIND == SLICES {
+        emit_block_group(sink, region, 1, &Slices(vsrc, b), rel, dur, is_kf);
+        return;
+    }
+    emit_block_group(sink, region, 1, b.slice(vsrc), rel, dur, is_kf);
+}
+
+trait Frame {
+    fn len(&self) -> usize;
+    fn copy(&self, c: &mut Crc32, dst: *mut u8);
+}
+
+impl Frame for [u8] {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+
+    #[inline(always)]
+    fn copy(&self, c: &mut Crc32, dst: *mut u8) {
+        unsafe { c.copy_nt(self.as_ptr(), dst, <[u8]>::len(self)) };
+    }
+}
+
+// chunk, table row in it & total length
+#[cfg(feature = "ffv1")]
+struct Slices<'a>(&'a [u8], ByteRange);
+
+#[cfg(feature = "ffv1")]
+impl Frame for Slices<'_> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.1.len
+    }
+
+    #[inline(always)]
+    fn copy(&self, c: &mut Crc32, mut dst: *mut u8) {
+        for e in slices(self.0, self.1.offset) {
+            let (at, len) = ((e >> 24) as usize, (e & 0xFF_FFFF) as usize);
+            unsafe {
+                c.copy_nt(self.0.as_ptr().add(at), dst, len);
+                dst = dst.add(len);
+            }
+        }
+    }
+}
+
 #[inline]
-fn emit_block_group(
+fn emit_block_group<F: Frame + ?Sized>(
     sink: &mut ClusterSink,
     region: &mut [u8],
     track: u64,
-    data: &[u8],
+    data: &F,
     rel: i16,
     dur: u64,
     is_kf: bool,
@@ -1344,7 +1504,7 @@ fn emit_block_group(
     let mut c = Crc32::new();
     c.update(unsafe { region.get_unchecked(bg_base + bg.crc_offset + 4..bg_base + bf) }); // block header
     let fp = unsafe { region.as_mut_ptr().add(bg_base + bf) };
-    unsafe { c.copy_nt(data.as_ptr(), fp, flen) };
+    data.copy(&mut c, fp);
     c.update(unsafe { region.get_unchecked(bg_base + bf + flen..bg_base + bf + flen + af) }); // BlockDuration + ref
     let frame_crc = c.finalize();
     patch_crc(region, bg_base + bg.crc_offset, frame_crc);

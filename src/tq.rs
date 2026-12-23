@@ -10,12 +10,14 @@ use core::{
 use crate::annexb::{AnnexbDec, PAD};
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 use crate::dav2d::Dav2dDec;
+#[cfg(feature = "dsv2")]
+use crate::dsv2::Dsv2Dec;
+#[cfg(all(target_os = "linux", not(test)))]
+use crate::fmath::{FloatExt as _, Powf as _};
 #[cfg(feature = "x264")]
 use crate::source::AV_CODEC_ID_H264;
 #[cfg(feature = "x265")]
 use crate::source::AV_CODEC_ID_HEVC;
-#[cfg(all(target_os = "linux", not(test)))]
-use crate::fmath::{FloatExt as _, Powf as _};
 #[cfg(feature = "vvenc")]
 use crate::vvdec::VvdecDec;
 use crate::{
@@ -117,6 +119,17 @@ pub fn prep_vvdec(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
 #[cfg(any(feature = "x264", feature = "x265"))]
 pub fn prep_annexb(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
     unsafe { d.annexb.as_mut().unwrap_unchecked() }.load(&pkg.probe);
+    pkg.probe.len() as u64
+}
+
+#[cfg(feature = "dsv2")]
+pub const fn make_dsv2(_: i32, _: u32, _: u32) -> Dsv2Dec {
+    Dsv2Dec::new()
+}
+
+#[cfg(feature = "dsv2")]
+pub const fn prep_dsv2(d: &mut Dsv2Dec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
+    d.load(pkg.probe.as_slice());
     pkg.probe.len() as u64
 }
 
@@ -271,6 +284,7 @@ pub struct MetricBufs<'a> {
 macro_rules! calc_metric_impl {
     (
         $name:ident,
+        $dec:ty,
         $is_10b:expr,
         $is_cvvdp:expr,
         $unpack:expr,
@@ -280,7 +294,7 @@ macro_rules! calc_metric_impl {
     ) => {
         pub fn $name(
             pkg: &WorkPkg,
-            dec: &mut ProbeDec,
+            dec: &mut $dec,
             pipe: &Pipeline,
             vship: &VshipProcessor,
             agg: &Agg,
@@ -433,9 +447,12 @@ fn pct_mean(scores: &[f32], frac: f32) -> f32 {
 }
 
 macro_rules! make_metric_shapes {
-    ($compute:expr, $cv:expr, $frame:ident, $str:ident, $b8:ident, $p10:ident, $r10:ident) => {
+    (
+        $dec:ty, $compute:expr, $cv:expr, $frame:expr, $str:expr, $b8:ident, $p10:ident, $r10:ident
+    ) => {
         calc_metric_impl!(
             $b8,
+            $dec,
             false,
             $cv,
             |_: *const u8, _: *mut u8, _: &Pipeline| (),
@@ -445,6 +462,7 @@ macro_rules! make_metric_shapes {
         );
         calc_metric_impl!(
             $p10,
+            $dec,
             true,
             $cv,
             |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
@@ -456,6 +474,7 @@ macro_rules! make_metric_shapes {
         );
         calc_metric_impl!(
             $r10,
+            $dec,
             true,
             $cv,
             |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
@@ -469,6 +488,7 @@ macro_rules! make_metric_shapes {
 }
 
 make_metric_shapes!(
+    ProbeDec,
     comp_ssimu2,
     false,
     frame_dav1d,
@@ -478,6 +498,7 @@ make_metric_shapes!(
     calc_ssimu2_rem_dav1d
 );
 make_metric_shapes!(
+    ProbeDec,
     comp_butter,
     false,
     frame_dav1d,
@@ -487,6 +508,7 @@ make_metric_shapes!(
     calc_butter_rem_dav1d
 );
 make_metric_shapes!(
+    ProbeDec,
     comp_cvvdp,
     true,
     frame_dav1d,
@@ -498,6 +520,7 @@ make_metric_shapes!(
 
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_ssimu2,
     false,
     frame_dav2d,
@@ -508,6 +531,7 @@ make_metric_shapes!(
 );
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_butter,
     false,
     frame_dav2d,
@@ -518,6 +542,7 @@ make_metric_shapes!(
 );
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_cvvdp,
     true,
     frame_dav2d,
@@ -529,6 +554,7 @@ make_metric_shapes!(
 
 #[cfg(feature = "vvenc")]
 make_metric_shapes!(
+    ProbeDec,
     comp_ssimu2,
     false,
     frame_vvdec,
@@ -539,6 +565,7 @@ make_metric_shapes!(
 );
 #[cfg(feature = "vvenc")]
 make_metric_shapes!(
+    ProbeDec,
     comp_butter,
     false,
     frame_vvdec,
@@ -549,6 +576,7 @@ make_metric_shapes!(
 );
 #[cfg(feature = "vvenc")]
 make_metric_shapes!(
+    ProbeDec,
     comp_cvvdp,
     true,
     frame_vvdec,
@@ -560,6 +588,7 @@ make_metric_shapes!(
 
 #[cfg(any(feature = "x264", feature = "x265"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_ssimu2,
     false,
     frame_annexb,
@@ -570,6 +599,7 @@ make_metric_shapes!(
 );
 #[cfg(any(feature = "x264", feature = "x265"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_butter,
     false,
     frame_annexb,
@@ -580,6 +610,7 @@ make_metric_shapes!(
 );
 #[cfg(any(feature = "x264", feature = "x265"))]
 make_metric_shapes!(
+    ProbeDec,
     comp_cvvdp,
     true,
     frame_annexb,
@@ -587,4 +618,38 @@ make_metric_shapes!(
     calc_cvvdp_8b_annexb,
     calc_cvvdp_10b_annexb,
     calc_cvvdp_rem_annexb
+);
+
+#[cfg(feature = "dsv2")]
+make_metric_shapes!(
+    Dsv2Dec,
+    comp_ssimu2,
+    false,
+    Dsv2Dec::dec_next,
+    Dsv2Dec::strides,
+    calc_ssimu2_8b_dsv2,
+    calc_ssimu2_10b_dsv2,
+    calc_ssimu2_rem_dsv2
+);
+#[cfg(feature = "dsv2")]
+make_metric_shapes!(
+    Dsv2Dec,
+    comp_butter,
+    false,
+    Dsv2Dec::dec_next,
+    Dsv2Dec::strides,
+    calc_butter_8b_dsv2,
+    calc_butter_10b_dsv2,
+    calc_butter_rem_dsv2
+);
+#[cfg(feature = "dsv2")]
+make_metric_shapes!(
+    Dsv2Dec,
+    comp_cvvdp,
+    true,
+    Dsv2Dec::dec_next,
+    Dsv2Dec::strides,
+    calc_cvvdp_8b_dsv2,
+    calc_cvvdp_10b_dsv2,
+    calc_cvvdp_rem_dsv2
 );

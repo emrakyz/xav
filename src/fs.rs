@@ -429,14 +429,16 @@ pub fn read_dir<P: AsRef<Path>>(path: P) -> Result<ReadDir> {
     })
 }
 
+#[cfg(all(not(target_os = "linux"), feature = "vship"))]
+use std::fs::OpenOptions as StdOpenOptions;
+#[cfg(all(not(target_os = "linux"), any(feature = "vship", feature = "ffv1")))]
+use std::fs::read as std_read;
 #[cfg(not(target_os = "linux"))]
 use std::fs::{
     File as StdFile, ReadDir as StdReadDir, create_dir_all as std_create_dir_all,
     metadata as std_metadata, read_dir as std_read_dir, read_to_string as std_read_to_string,
     remove_dir_all as std_remove_dir_all, remove_file as std_remove_file, write as std_write,
 };
-#[cfg(all(not(target_os = "linux"), feature = "vship"))]
-use std::fs::{OpenOptions as StdOpenOptions, read as std_read};
 #[cfg(not(target_os = "linux"))]
 use std::path::Path;
 
@@ -450,7 +452,7 @@ pub type OpenOptions = StdOpenOptions;
 #[cfg(not(target_os = "linux"))]
 pub type ReadDir = StdReadDir;
 
-#[cfg(all(not(target_os = "linux"), feature = "vship"))]
+#[cfg(all(not(target_os = "linux"), any(feature = "vship", feature = "ffv1")))]
 pub fn read<P: AsRef<Path>>(path: P) -> Result<Vec<u8>> {
     std_read(path)
 }

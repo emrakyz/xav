@@ -11,6 +11,11 @@ use crate::{
     chan::{Semaphore, sem_acq, sem_release},
     chunk::{Chunk, MAX_CHNK_FRAMES},
     error::fatal,
+    pack::{
+        PACK_CHUNK, SHIFT_CHUNK, calc_8b_sz, calc_packed_sz, pack_stride, packed_row_sz,
+        xav_pack_10b, xav_pack_10b_rem,
+    },
+    path::Path,
     source::{
         DecStrat,
         DecStrat::{
@@ -28,11 +33,6 @@ use crate::{
         extr_hw_p010_raw_crop, extr_hw_p010_raw_rem, extr_hw_p010_raw_rem_stride, extr_raw,
         extr_raw_crop, extr_raw_crop_fast, extr_raw_stride,
     },
-    pack::{
-        PACK_CHUNK, SHIFT_CHUNK, calc_8b_sz, calc_packed_sz, pack_stride, packed_row_sz,
-        xav_pack_10b, xav_pack_10b_rem,
-    },
-    path::Path,
     thread::available_parallelism,
     util::assume_unreachable,
     worker::{PkgPool, WorkPkg},

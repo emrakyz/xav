@@ -40,6 +40,8 @@
 {P}┃       {C}3.4   {W}VVENC                                                                                                        {P}┃
 {P}┃       {C}3.5   {W}X265                                                                                                         {P}┃
 {P}┃       {C}3.6   {W}X264                                                                                                         {P}┃
+{P}┃       {C}3.7   {W}DSV2                                                                                                         {P}┃
+{P}┃       {C}3.8   {W}FFV1                                                                                                         {P}┃
 {P}┃                                                                                                                          {P}┃
 {P}┃   {C}4   {Y}Pipe Into XAV                                                                                                      {P}┃
 {P}┃                                                                                                                          {P}┃
@@ -58,6 +60,7 @@
   {R} {W}No RGB/YUV444/YUV422 or {B}12bit {W}input (pre-convert)
   {C} {W}Only encodes {B}yuv420p10le {W}& full high bit depth mode decisions
   {G} {W}Converts {B}8bit {W}to {B}10bit
+  {G} {W}Except {C}FFV1 {W}(keeps input depth) & {C}DSV2 {W}(8bit only)
 
 
 {P}▌ {C}1.2  {Y}Why?
@@ -134,6 +137,7 @@
   {P} {C}SVT-AV1 threading: {G}ON {W}(set by {C}--lp {B}[1-5]{W})
   {P} {C}SVT-AV2 threading: {G}ON {W}(set by {C}--lp {B}[1-6]{W}; {B}1 {W}= no own threads)
   {P} {C}Other enc threading: {R}OFF {W}(hurts efficiency); use Workers
+  {G} {C}FFV1 threading: {G}ON
   {P} {W}Overlays (harmful) disabled
   {P} {C}Keyframes: {B}IDR {W}(Instantaneous Decoder Refresh)
       {C} {W}Not {B}CRA {W}(Clean Random Access) or Intra-Only Frame
@@ -358,7 +362,7 @@
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
-{P}▌ {C}2.2  {C}-e {P}┃ {C}--encoder    {W}Encoder used: {R}<{G}svt-av1{P}┃{G}svt-av2{P}┃{G}avm{P}┃{G}vvenc{P}┃{G}x265{P}┃{G}x264{R}>
+{P}▌ {C}2.2  {C}-e {P}┃ {C}--encoder    {W}Encoder used: {R}<{G}svt-av1{P}┃{G}svt-av2{P}┃{G}avm{P}┃{G}vvenc{P}┃{G}x265{P}┃{G}x264{P}┃{G}dsv2{P}┃{G}ffv1{R}>
 {P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   {P} {W}SVT-AV1 is {G}default
@@ -371,6 +375,8 @@
 {P}    ┃ {C}VVENC {P} {B}VVC / H.266 {W}({B}.266{W})                                                                                           {P}┃
 {P}    ┃ {C}x265 {P} {B}HEVC / H.265 {W}({B}.265{W})                                                                                           {P}┃
 {P}    ┃ {C}x264 {P} {B}AVC / H.264 {W}({B}.264{W})                                                                                            {P}┃
+{P}    ┃ {C}DSV2 {P} {B}DSV2 {W}({B}V_DSV2{W}, {B}.dsv {W}chunks): 8bit wavelet codec                                                                {P}┃
+{P}    ┃ {C}FFV1 {P} {B}FFV1 {W}({B}V_FFV1{W}, {B}.fv1 {W}chunks): lossless; keeps input depth                                                       {P}┃
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
@@ -414,6 +420,8 @@
 {P}    ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
   {P} {W}H26*/AVM: Only change workers; more = better, as long as RAM allows
+  {G} {W}DSV2: Same
+  {G} {W}FFV1: {C}-w 2/3 {W}is enough; more only costs RAM
 
 
 {P}▌ {C}2.4  {C}-b {P}┃ {C}--buff       {W}Extra chunks to pre-decode
@@ -447,6 +455,7 @@
   {P} {W}Novices: Only {C}--preset {W}(speed/complexity) & {C}--crf {W}(without TQ)
   {P} {W}Forks like svt-av1-Essential (& xav) already tune defaults; you may not even need {C}-p
     {W}Reach for it only for preset/lp/crf or an expert knob you understand
+  {G} {W}FFV1 takes none
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Example: {G}-p {G}"--preset 0 --qm-min 8 --lp 5"                                                                           {P}┃
@@ -656,9 +665,11 @@
       {C} {G}-f 0.00-51.00 {W}for X26*
       {C} {G}-f 0-63 {W}integers for VVENC
       {C} {G}-f 0-255 {W}integers for AV2 (SVT-AV2 & AVM)
+      {C} {G}-f 0.00-100.00 {W}for DSV2
   {P} {W}Narrowing speeds up some CRF searches or excludes unwanted CRF levels
   {P} {C}Granularity per-encoder: {W}SVT-AV1 & X26* {B}0.25 {W}CRF steps; VVENC & AV2 integers only (never {B}25.75{W})
     {C}-f {W}bounds must land on that grid; off-grid rejected
+    {W}DSV2: {B}0.25 {W}steps too
   {P} {C}-f {W}is global, not per-scene: Every scene searches same [min,max], each converges to own CRF
   {P} {W}Scientific experiments: Widest CRF range + very narrow {C}-t {W}range = maximum precision
   {P} {W}Default {B}8-48
@@ -745,6 +756,7 @@
   {P} {C}Factor: {B}1.125-30{W}, {B}1/2/4/8 {W}denominator steps: {B}.125 .25 .375 .5 .625 .75 .875 {W}({G}1.125{W}, {G}1.875{W}, {G}3.75{W})
   {P} {C}Height: {W}Integer {B}31-4320 {W}(like 360p); picks factor
   {P} {W}Works with pipe input & {C}--hwdec
+  {G} {W}Output always 10bit: FFV1 files grow; DSV2 rounds back to 8bit
   {P} {R}Rejected:
       {C} {W}Upscale or {B}1x
       {C} {W}Off-grid factor: {R}1.3{W}, {R}2.2
@@ -959,6 +971,47 @@
 {P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
 
 
+{P}▌ {C}3.7  {Y}DSV2
+{P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
+{P}┃ {C}--crf {G}15                     {P}# {B}Default; range 0-100, 0.25 steps; 0 is lossless. DSV2's own -qp is 100 minus this         {P}┃
+{P}┃ {C}--gop {G}300                    {P}# {B}Whole chunk                                                                               {P}┃
+{P}┃ {C}--scd {G}0                      {P}# {B}XAV has its own SCD                                                                       {P}┃
+{P}┃ {C}--fmt {G}0                      {P}# {B}YUV 4:2:0 color format                                                                    {P}┃
+{P}┃ {C}--w {G}<>                       {P}# {B}Auto-parsed                                                                               {P}┃
+{P}┃ {C}--h {G}<>                       {P}# {B}Auto-parsed                                                                               {P}┃
+{P}┃ {C}--fps_num {G}<>                 {P}# {B}Auto-parsed                                                                               {P}┃
+{P}┃ {C}--fps_den {G}<>                 {P}# {B}Auto-parsed                                                                               {P}┃
+{P}┃ {C}--colorspace {G}<>              {P}# {B}Auto-parsed                                                                               {P}┃
+{P}┃ {C}--fullrange {G}<>               {P}# {B}Auto-parsed                                                                               {P}┃
+{P}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╯
+
+  {G} {W}Yours to set; DSV2 names, except {C}--crf{W}:
+    {C}--effort {G}0-10 {W}(10): Speed
+    {C}--psy {G}0-255 {W}(255): Add up {G}1 {W}AQ, {G}2 {W}content analysis, {G}4 {W}I masking, {G}8 {W}P masking, {G}16 {W}ringing
+    {C}--dboost {G}0-1 {W}(1): Dark boost
+    {C}--ifilter{W}, {C}--pfilter {G}0-1 {W}(1): I & P frame filters
+    {C}--filterstr {G}-3-3 {W}(0): P filter strength
+    {C}--obmc{W}, {C}--chromame {G}0-1 {W}(1): Overlapped MC, chroma ME
+    {C}--skipthresh {G}-1+ {W}(0): Higher skips more blocks; {G}-1 {W}is off
+    {C}--bszx{W}, {C}--bszy {G}-1-1 {W}(-1): Block size; {G}0 {W}is 16, {G}1 {W}is 32, {G}-1 {W}auto
+    {C}--pyrlevels {G}0{W}, {G}3-5 {W}(0): ME pyramid; {G}0 {W}auto
+  {G} {W}8bit only: 10bit & scaled frames rounded to 8bit right before encode
+  {G} {W}TQ scores against original frames, not rounded ones
+  {G} {W}Single-threaded: Use workers
+  {G} {W}Frames must be under {B}4096x4096 {W}pixels in total
+  {G} {B}V_DSV2 {W}is XAV's own mkv codec ID; check if your player knows it
+
+
+{P}▌ {C}3.8  {Y}FFV1
+{P}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  {G} {W}XAV's own encoder, not FFmpeg's; output is plain FFV1
+  {G} {W}2-Pass Encoding Only
+  {G} {W}Takes no params, zones, TQ or pipe input
+  {G} {W}Keeps input depth: 8bit stays 8bit; {C}--scale {W}output is 10bit
+
 
 {P}╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━╮
 {P}┃   {Y}󰥼 4 󰥭   Pipe into XAV                                                                                                  {P}┃
@@ -990,6 +1043,7 @@
   {P} {R}Can't:
       {C} {C}Change framerate or colors (like tonemapping): {W}Needs lossless intermediate; VFR not supported
       {C} {C}Frame decimation
+      {C} {C}FFV1: {W}Two passes; pipe can be read only once
   {P} {G}Can: {W}Almost any filtering and/or down/upscaling (spatiotemporal denoise, deband, dehalo, etc)
 
 

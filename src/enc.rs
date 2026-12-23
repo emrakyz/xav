@@ -36,12 +36,20 @@ use crate::avm::{
 };
 #[cfg(feature = "vship")]
 use crate::chan::{mpmc_close, mpmc_recv, mpmc_send, mpsc_recv, mpsc_send};
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+use crate::dsv2::dsv2_crf;
+#[cfg(feature = "dsv2")]
+use crate::dsv2::{
+    DSV2_ENC_SIZE, Dsv2Enc, dsv2_base, dsv2_zone, xav_conv_8b, xav_unpack_8b, xav_unpack_8b_rem,
+};
 #[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
 use crate::encoder::ParamBufs;
 #[cfg(all(feature = "svtav2", feature = "vship"))]
 use crate::encoder::set_svt2_crf;
 #[cfg(any(feature = "x264", feature = "x265"))]
 use crate::encoder::{H26xArgv, h26x_zone_args};
+#[cfg(feature = "ffv1")]
+use crate::ffv1;
 #[cfg(all(target_os = "linux", not(test), feature = "vship"))]
 use crate::fmath::FloatExt as _;
 #[cfg(any(feature = "svtav2", feature = "vship"))]
@@ -62,20 +70,18 @@ use crate::tq::{
     calc_cvvdp_10b_dav2d, calc_cvvdp_rem_dav2d, calc_ssimu2_8b_dav2d, calc_ssimu2_10b_dav2d,
     calc_ssimu2_rem_dav2d, make_dav2d, prep_dav2d,
 };
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+use crate::tq::{
+    calc_butter_8b_dsv2, calc_butter_10b_dsv2, calc_butter_rem_dsv2, calc_cvvdp_8b_dsv2,
+    calc_cvvdp_10b_dsv2, calc_cvvdp_rem_dsv2, calc_ssimu2_8b_dsv2, calc_ssimu2_10b_dsv2,
+    calc_ssimu2_rem_dsv2, make_dsv2, prep_dsv2,
+};
 #[cfg(all(feature = "vvenc", feature = "vship"))]
 use crate::tq::{
     calc_butter_8b_vvdec, calc_butter_10b_vvdec, calc_butter_rem_vvdec, calc_cvvdp_8b_vvdec,
     calc_cvvdp_10b_vvdec, calc_cvvdp_rem_vvdec, calc_ssimu2_8b_vvdec, calc_ssimu2_10b_vvdec,
     calc_ssimu2_rem_vvdec, make_vvdec, prep_vvdec,
 };
-#[cfg(not(all(
-    feature = "svtav2",
-    feature = "avm",
-    feature = "vvenc",
-    feature = "x264",
-    feature = "x265"
-)))]
-use crate::util::assume_unreachable;
 #[cfg(all(feature = "x264", feature = "vship"))]
 use crate::x264::x264_crf;
 #[cfg(all(feature = "x265", feature = "vship"))]
@@ -87,11 +93,10 @@ use crate::{
     dec::{Bufs, dec_chnks, dec_pipe},
     encoder::{
         EncConfig, Encoder,
-        Encoder::{Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
+        Encoder::{Avm, Dsv2, Ffv1, SvtAv1, SvtAv2, Vvenc, X264, X265},
         SVT_CONF_SIZE, Tmpl, parse_svt_params, set_svt_base,
     },
     error::fatal,
-    source::{DecStrat, VidInf, nv12_10b, nv12_10b_rem},
     fs::File,
     io::{BUF as SINK, BufWriter, Write},
     pack::{
@@ -102,6 +107,7 @@ use crate::{
     pipeline::Pipeline,
     progs::{ProgsTrack, Tracker},
     scal,
+    source::{DecStrat, VidInf, nv12_10b, nv12_10b_rem},
     svt::{
         EB_BUFFERFLAG_EOS, EB_ERROR_NONE, EbBufferHeaderType, EbComponentType,
         EbSvtAv1EncConfiguration, EbSvtIOFormat, svt_av1_enc_deinit, svt_av1_enc_deinit_handle,
@@ -110,8 +116,9 @@ use crate::{
     },
     sync::{Mutex, OnceLock},
     thread::{JoinHandle, spawn},
+    util::assume_unreachable,
     worker::WorkPkg,
-    y4m::PipeReader,
+    y4m::{PipeReader, Y4mMap},
 };
 #[cfg(feature = "vship")]
 use crate::{
@@ -278,15 +285,15 @@ impl OutPath {
     }
 }
 
-struct WorkerStats {
-    completed: Arc<AtomicUsize>,
-    completed_frames: Arc<AtomicUsize>,
-    tot_sz: Arc<AtomicU64>,
+pub struct WorkerStats {
+    pub completed: Arc<AtomicUsize>,
+    pub completed_frames: Arc<AtomicUsize>,
+    pub tot_sz: Arc<AtomicU64>,
     completions: Arc<Mutex<ResumeInf>>,
 }
 
 impl WorkerStats {
-    fn new(cnt: usize, frames: usize, sz: u64, resume_data: ResumeInf) -> Self {
+    pub fn new(cnt: usize, frames: usize, sz: u64, resume_data: ResumeInf) -> Self {
         Self {
             completed: Arc::new(AtomicUsize::new(cnt)),
             completed_frames: Arc::new(AtomicUsize::new(frames)),
@@ -295,7 +302,7 @@ impl WorkerStats {
         }
     }
 
-    fn add_completion(&self, completion: ChunkComp) {
+    pub fn add_completion(&self, completion: ChunkComp) {
         self.completed.fetch_add(1, Relaxed);
         self.completed_frames.fetch_add(completion.frames, Relaxed);
         self.tot_sz.fetch_add(completion.sz, Relaxed);
@@ -305,18 +312,18 @@ impl WorkerStats {
     }
 }
 
-fn load_resume_data(work_dir: &Path) -> ResumeInf {
+pub fn load_resume_data(work_dir: &Path) -> ResumeInf {
     get_resume(work_dir).unwrap_or_else(|| ResumeInf::new(Vec::new(), work_dir))
 }
 
-struct Resumed {
-    skip: BTreeSet<u16>,
-    cnt: usize,
-    frames: usize,
-    sz: u64,
+pub struct Resumed {
+    pub skip: BTreeSet<u16>,
+    pub cnt: usize,
+    pub frames: usize,
+    pub sz: u64,
 }
 
-fn build_skip_set(resume_data: &ResumeInf) -> Resumed {
+pub fn build_skip_set(resume_data: &ResumeInf) -> Resumed {
     let mut skip = BTreeSet::new();
     let (mut frames, mut sz) = (0usize, 0u64);
     for c in &resume_data.chnks_done {
@@ -753,6 +760,34 @@ fn resolve_x264_crf_enc(inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
     }
 }
 
+#[cfg(feature = "dsv2")]
+#[cold]
+#[inline(never)]
+fn resolve_dsv2_enc(strat: &DecStrat, map: bool, inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
+    if strat.is_raw() {
+        if map { enc_dsv2_map } else { enc_dsv2_raw }
+    } else if !inf.is_10b {
+        enc_dsv2_direct
+    } else if pipe.final_w.is_multiple_of(8) {
+        enc_dsv2_unpack
+    } else {
+        enc_dsv2_unpack_rem
+    }
+}
+
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+#[cold]
+#[inline(never)]
+fn resolve_dsv2_crf_enc(inf: &VidInf, pipe: &Pipeline) -> LibEncFn {
+    if !inf.is_10b {
+        enc_dsv2_lib
+    } else if pipe.final_w.is_multiple_of(8) {
+        enc_dsv2_lib_unpack
+    } else {
+        enc_dsv2_lib_unpack_rem
+    }
+}
+
 #[cfg(feature = "vship")]
 #[cold]
 #[cfg_attr(not(feature = "svtav2"), expect(unused_variables))]
@@ -772,16 +807,22 @@ fn resolve_crf_enc(encoder: Encoder, inf: &VidInf, pipe: &Pipeline, t: &TqTmpls)
         X265 => resolve_x265_crf_enc(inf, pipe),
         #[cfg(feature = "x264")]
         X264 => resolve_x264_crf_enc(inf, pipe),
+        #[cfg(feature = "dsv2")]
+        Dsv2 => resolve_dsv2_crf_enc(inf, pipe),
         _ => resolve_svt_crf_enc(inf, pipe),
     }
 }
 
 #[cold]
-#[cfg_attr(not(feature = "svtav2"), expect(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "svtav2", feature = "dsv2")),
+    expect(unused_variables)
+)]
 fn resolve_lib_enc(
     encoder: Encoder,
     strat: &DecStrat,
     is_nv12: bool,
+    map: bool,
     inf: &VidInf,
     pipe: &Pipeline,
     tmpls: &[Arc<[u64]>],
@@ -797,8 +838,34 @@ fn resolve_lib_enc(
         X265 => resolve_x265_enc(strat, is_nv12, inf, pipe),
         #[cfg(feature = "x264")]
         X264 => resolve_x264_enc(strat, is_nv12, inf, pipe),
+        #[cfg(feature = "dsv2")]
+        Dsv2 => resolve_dsv2_enc(strat, map, inf, pipe),
         _ => resolve_svt_enc(strat, is_nv12, inf, pipe),
     }
+}
+
+// y4m frames go to encoder from file; 8bit & dsv2 convert whole ones, no crop there
+#[cold]
+#[inline(never)]
+fn in_place(
+    encoder: Encoder,
+    inf: &VidInf,
+    strat: &DecStrat,
+    path: &Path,
+) -> Option<&'static Y4mMap> {
+    let whole = matches!(
+        strat,
+        DecStrat::B8Fast
+            | DecStrat::B8Stride
+            | DecStrat::B10Fast
+            | DecStrat::B10FastRem
+            | DecStrat::B10StrideRem
+    );
+    if inf.raw == 0 || !(whole || inf.is_10b && encoder != Dsv2) {
+        return None;
+    }
+    let map = Y4mMap::open(path, inf.raw)?;
+    Some(Box::leak(Box::new(map)))
 }
 
 pub fn enc_all<const S: bool>(
@@ -809,6 +876,12 @@ pub fn enc_all<const S: bool>(
     work_dir: &Path,
     pipe_reader: Option<PipeReader>,
 ) {
+    #[cfg(feature = "ffv1")]
+    if args.encoder == Ffv1 {
+        ffv1::enc::<S>(chnks, inf, args, path, work_dir);
+        return;
+    }
+
     #[cfg(feature = "vvenc")]
     if args.encoder == Vvenc {
         vvenc_simd();
@@ -847,17 +920,32 @@ pub fn enc_all<const S: bool>(
         strat,
         DecStrat::HwNv12To10 | DecStrat::HwNv12To10Stride | DecStrat::HwNv12CropTo10 { .. }
     );
-    let strat = if inf.is_10b && args.chnk_buff == args.worker {
+    let map = if S || pipe_reader.is_some() {
+        None
+    } else {
+        in_place(args.encoder, inf, &strat, path)
+    };
+    let strat = if inf.is_10b && (map.is_some() || args.chnk_buff == args.worker) {
         strat.to_raw()
     } else {
         strat
     };
-    let pipe = Pipeline::new(inf, &strat);
+    let mut pipe = Pipeline::new(inf, &strat);
+    let cap = if map.is_some() {
+        0
+    } else {
+        max_chnk_bytes(chnks, &pipe)
+    };
+    let at = map.map_or(0, |m| pipe.map(inf, m.step));
+    #[cfg(feature = "dsv2")]
+    if args.encoder == Dsv2 {
+        pipe.conv_buf_sz = conv_8b_sz(&strat, map.is_some(), inf, &pipe);
+    }
     #[cfg(feature = "vship")]
     let probe_fn = resolve_probe_fn(args.encoder);
 
     let ring = Arc::new(SeqRing::new());
-    let bufs = Arc::new(Bufs::new(args.chnk_buff, max_chnk_bytes(chnks, &pipe)));
+    let bufs = Arc::new(Bufs::new(args.chnk_buff, cap));
 
     let build = resolve_build_tmpl(args.encoder);
     let mut chnks = chnks.to_vec();
@@ -880,7 +968,9 @@ pub fn enc_all<const S: bool>(
             }
             let send = move |p: *mut WorkPkg| unsafe { spmc_send(rp, p as u64) };
             let sk = bufs.sink(&send);
-            if let Some(mut reader) = pipe_reader {
+            if let Some(m) = map {
+                m.chnks(&chnks, &skip, &bufs, at, pipe, &send);
+            } else if let Some(mut reader) = pipe_reader {
                 dec_pipe(&chnks, &mut reader, inf, &skip, &strat, &sk);
             } else {
                 dec_chnks(&chnks, path, inf, &skip, &strat, &sk);
@@ -890,7 +980,8 @@ pub fn enc_all<const S: bool>(
     };
 
     let tmpls = build_zoned(build, inf, params, pipe, &zones, (-1, -1));
-    let lib_enc_fn = resolve_lib_enc(args.encoder, &strat, is_nv12, inf, pipe, &tmpls);
+    let map = map.is_some();
+    let lib_enc_fn = resolve_lib_enc(args.encoder, &strat, is_nv12, map, inf, pipe, &tmpls);
     let chnk_fn = resolve_chnk_fn(!zones.is_empty(), !args.encoder.lib_params());
     let fill = resolve_fill(args.encoder);
 
@@ -1014,7 +1105,7 @@ impl TQCtx {
 
 #[cold]
 #[inline(never)]
-fn max_chnk_bytes(chnks: &[Chunk], pipe: &Pipeline) -> usize {
+pub fn max_chnk_bytes(chnks: &[Chunk], pipe: &Pipeline) -> usize {
     chnks.iter().map(|c| c.end - c.start).max().unwrap_or(0) * pipe.frame_sz
 }
 
@@ -1121,7 +1212,16 @@ type MetricLoopFn = fn(&SeqRing, &SeqRing, &TQWorkerCtx, usize, Option<Disp>);
 
 #[cfg(feature = "vship")]
 macro_rules! make_metric_loop {
-    ($name:ident, $q:literal, $mk_dec:expr, $prep:expr, $retain:expr, $output:expr, $calc:expr) => {
+    (
+        $name:ident,
+        $q:literal,
+        $d10:literal,
+        $mk_dec:expr,
+        $prep:expr,
+        $retain:expr,
+        $output:expr,
+        $calc:expr
+    ) => {
         fn $name(
             rx: &SeqRing,
             work_tx: &SeqRing,
@@ -1130,7 +1230,7 @@ macro_rules! make_metric_loop {
             disp: Option<Disp>,
         ) {
             let (w, h) = (ctx.pipe.final_w as u32, ctx.pipe.final_h as u32);
-            let vship = VshipProcessor::new(
+            let vship = VshipProcessor::new::<$d10>(
                 w,
                 h,
                 ctx.inf,
@@ -1239,6 +1339,7 @@ macro_rules! make_metric_loop {
 macro_rules! make_metric_group {
     (
         $q:literal,
+        $d10:literal,
         $mk_dec:expr,
         $prep:expr,
         $retain:expr,
@@ -1262,21 +1363,22 @@ macro_rules! make_metric_group {
         $cvr:ident,
         $c_cvr:expr
     ) => {
-        make_metric_loop!($ss8, $q, $mk_dec, $prep, $retain, $output, $c_ss8);
-        make_metric_loop!($ss10, $q, $mk_dec, $prep, $retain, $output, $c_ss10);
-        make_metric_loop!($ssr, $q, $mk_dec, $prep, $retain, $output, $c_ssr);
-        make_metric_loop!($bu8, $q, $mk_dec, $prep, $retain, $output, $c_bu8);
-        make_metric_loop!($bu10, $q, $mk_dec, $prep, $retain, $output, $c_bu10);
-        make_metric_loop!($bur, $q, $mk_dec, $prep, $retain, $output, $c_bur);
-        make_metric_loop!($cv8, $q, $mk_dec, $prep, $retain, $output, $c_cv8);
-        make_metric_loop!($cv10, $q, $mk_dec, $prep, $retain, $output, $c_cv10);
-        make_metric_loop!($cvr, $q, $mk_dec, $prep, $retain, $output, $c_cvr);
+        make_metric_loop!($ss8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ss8);
+        make_metric_loop!($ss10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ss10);
+        make_metric_loop!($ssr, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ssr);
+        make_metric_loop!($bu8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bu8);
+        make_metric_loop!($bu10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bu10);
+        make_metric_loop!($bur, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bur);
+        make_metric_loop!($cv8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cv8);
+        make_metric_loop!($cv10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cv10);
+        make_metric_loop!($cvr, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cvr);
     };
 }
 
 #[cfg(feature = "vship")]
 make_metric_group!(
     false,
+    true,
     make_dav1d,
     prep_dav1d,
     retain_swap,
@@ -1303,6 +1405,7 @@ make_metric_group!(
 #[cfg(feature = "vship")]
 make_metric_group!(
     false,
+    true,
     make_dav1d,
     prep_dav1d,
     retain_noop,
@@ -1328,6 +1431,7 @@ make_metric_group!(
 );
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 make_metric_group!(
+    true,
     true,
     make_dav2d,
     prep_dav2d,
@@ -1355,6 +1459,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 make_metric_group!(
     true,
+    true,
     make_dav2d,
     prep_dav2d,
     retain_noop,
@@ -1381,6 +1486,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
     false,
+    true,
     make_vvdec,
     prep_vvdec,
     retain_swap,
@@ -1407,6 +1513,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
     false,
+    true,
     make_vvdec,
     prep_vvdec,
     retain_noop,
@@ -1430,9 +1537,64 @@ make_metric_group!(
     met_va_cv_rem,
     calc_cvvdp_rem_vvdec
 );
+#[cfg(all(feature = "vship", feature = "dsv2"))]
+make_metric_group!(
+    false,
+    false,
+    make_dsv2,
+    prep_dsv2,
+    retain_swap,
+    output_bytes,
+    met_s_ss_8b,
+    calc_ssimu2_8b_dsv2,
+    met_s_ss_10b,
+    calc_ssimu2_10b_dsv2,
+    met_s_ss_rem,
+    calc_ssimu2_rem_dsv2,
+    met_s_bu_8b,
+    calc_butter_8b_dsv2,
+    met_s_bu_10b,
+    calc_butter_10b_dsv2,
+    met_s_bu_rem,
+    calc_butter_rem_dsv2,
+    met_s_cv_8b,
+    calc_cvvdp_8b_dsv2,
+    met_s_cv_10b,
+    calc_cvvdp_10b_dsv2,
+    met_s_cv_rem,
+    calc_cvvdp_rem_dsv2
+);
+#[cfg(all(feature = "vship", feature = "dsv2"))]
+make_metric_group!(
+    false,
+    false,
+    make_dsv2,
+    prep_dsv2,
+    retain_noop,
+    output_probe,
+    met_sa_ss_8b,
+    calc_ssimu2_8b_dsv2,
+    met_sa_ss_10b,
+    calc_ssimu2_10b_dsv2,
+    met_sa_ss_rem,
+    calc_ssimu2_rem_dsv2,
+    met_sa_bu_8b,
+    calc_butter_8b_dsv2,
+    met_sa_bu_10b,
+    calc_butter_10b_dsv2,
+    met_sa_bu_rem,
+    calc_butter_rem_dsv2,
+    met_sa_cv_8b,
+    calc_cvvdp_8b_dsv2,
+    met_sa_cv_10b,
+    calc_cvvdp_10b_dsv2,
+    met_sa_cv_rem,
+    calc_cvvdp_rem_dsv2
+);
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
     false,
+    true,
     make_hevc,
     prep_annexb,
     retain_swap,
@@ -1459,6 +1621,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
     false,
+    true,
     make_hevc,
     prep_annexb,
     retain_noop,
@@ -1485,6 +1648,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
     false,
+    true,
     make_avc,
     prep_annexb,
     retain_swap,
@@ -1511,6 +1675,7 @@ make_metric_group!(
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
     false,
+    true,
     make_avc,
     prep_annexb,
     retain_noop,
@@ -1673,6 +1838,30 @@ fn avc_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
     }
 }
 
+#[cfg(all(feature = "vship", feature = "dsv2"))]
+#[cold]
+fn dsv2_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+    if tq.use_butter {
+        by_shape(inf, pipe, met_s_bu_8b, met_s_bu_10b, met_s_bu_rem)
+    } else if tq.use_cvvdp {
+        by_shape(inf, pipe, met_s_cv_8b, met_s_cv_10b, met_s_cv_rem)
+    } else {
+        by_shape(inf, pipe, met_s_ss_8b, met_s_ss_10b, met_s_ss_rem)
+    }
+}
+
+#[cfg(all(feature = "vship", feature = "dsv2"))]
+#[cold]
+fn dsv2_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+    if tq.use_butter {
+        by_shape(inf, pipe, met_sa_bu_8b, met_sa_bu_10b, met_sa_bu_rem)
+    } else if tq.use_cvvdp {
+        by_shape(inf, pipe, met_sa_cv_8b, met_sa_cv_10b, met_sa_cv_rem)
+    } else {
+        by_shape(inf, pipe, met_sa_ss_8b, met_sa_ss_10b, met_sa_ss_rem)
+    }
+}
+
 #[cfg(feature = "vship")]
 type TqLogFn = fn(&Path, &Path, &VidInf, &str);
 
@@ -1708,6 +1897,10 @@ fn resolve_metric_loop(
         (X264, false) => (avc_loop(tq, inf, pipe), write_tq_log::<false>),
         #[cfg(feature = "x264")]
         (X264, true) => (avc_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        #[cfg(feature = "dsv2")]
+        (Dsv2, false) => (dsv2_loop(tq, inf, pipe), write_tq_log::<false>),
+        #[cfg(feature = "dsv2")]
+        (Dsv2, true) => (dsv2_alt_loop(tq, inf, pipe), write_tq_log::<false>),
         (_, false) => (dav1d_loop(tq, inf, pipe), write_tq_log::<false>),
         (_, true) => (dav1d_alt_loop(tq, inf, pipe), write_tq_log::<false>),
     }
@@ -1945,7 +2138,12 @@ fn enc_tq<const S: bool>(
     } = build_skip_set(&resume_data);
     let tq_ctx = unsafe { args.tq.unwrap_unchecked() };
     let strat = unsafe { args.dec_strat.unwrap_unchecked() };
-    let pipe = Pipeline::new(inf, &strat);
+    #[cfg_attr(not(feature = "dsv2"), expect(unused_mut))]
+    let mut pipe = Pipeline::new(inf, &strat);
+    #[cfg(feature = "dsv2")]
+    if args.encoder == Dsv2 {
+        pipe.conv_buf_sz = conv_8b_sz(&strat, false, inf, &pipe);
+    }
     let bufs = Arc::new(Bufs::new(args.chnk_buff, max_chnk_bytes(chnks, &pipe)));
     let inf: &'static VidInf = Box::leak(Box::new(inf.clone()));
     let pipe: &'static Pipeline = Box::leak(Box::new(pipe));
@@ -2248,6 +2446,8 @@ const fn tmpl_scale(encoder: Encoder, qp: (i32, i32)) -> u32 {
         X264 => X264_PARAM_SIZE as u32,
         #[cfg(not(feature = "x264"))]
         X264 => assume_unreachable(),
+        Dsv2 => 1,
+        Ffv1 => assume_unreachable(),
     }
 }
 
@@ -2634,6 +2834,11 @@ fn resolve_build_tmpl(encoder: Encoder) -> BuildTmpl {
         X264 => build_x264_templates,
         #[cfg(not(feature = "x264"))]
         X264 => assume_unreachable(),
+        #[cfg(feature = "dsv2")]
+        Dsv2 => build_dsv2_templates,
+        #[cfg(not(feature = "dsv2"))]
+        Dsv2 => assume_unreachable(),
+        Ffv1 => assume_unreachable(),
     }
 }
 
@@ -2791,11 +2996,11 @@ macro_rules! make_send_svt {
 
             let st = $go(worker_id, handle, out, &tracker);
 
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr();
             for i in 0..cfg.frames {
                 ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 in_hdr.pts = i as i64;
 
@@ -2965,9 +3170,9 @@ macro_rules! make_enc_svt_direct {
                 luma: null_mut(),
                 cb: null_mut(),
                 cr: null_mut(),
-                y_stride: ctx.pipe.final_w as u32,
-                cb_stride: ctx.pipe.half_w as u32,
-                cr_stride: ctx.pipe.half_w as u32,
+                y_stride: ctx.pipe.y_smp as u32,
+                cb_stride: ctx.pipe.c_smp as u32,
+                cr_stride: ctx.pipe.c_smp as u32,
             };
             let io_ptr = &raw mut io_fmt;
 
@@ -2989,14 +3194,14 @@ macro_rules! make_enc_svt_direct {
             let st = $go(worker_id, handle, out, &tracker);
 
             let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr().cast_mut();
             for i in 0..cfg.frames {
                 unsafe {
                     (*io_ptr).luma = src;
                     (*io_ptr).cb = src.add(y_sz);
                     (*io_ptr).cr = src.add(cr_off);
-                    src = src.add(frame_sz);
+                    src = src.add(step);
                 }
 
                 in_hdr.pts = i as i64;
@@ -3322,11 +3527,11 @@ macro_rules! make_send_svt2_st {
             let mut done = 0;
             let mut sz = 0;
 
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr();
             for i in 0..cfg.frames {
                 ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 in_hdr.pts = i as i64;
 
@@ -3486,9 +3691,9 @@ fn enc_svt2_st_direct(
         luma: null_mut(),
         cb: null_mut(),
         cr: null_mut(),
-        y_stride: ctx.pipe.final_w as u32,
-        cb_stride: ctx.pipe.half_w as u32,
-        cr_stride: ctx.pipe.half_w as u32,
+        y_stride: ctx.pipe.y_smp as u32,
+        cb_stride: ctx.pipe.c_smp as u32,
+        cr_stride: ctx.pipe.c_smp as u32,
     };
     let io_ptr = &raw mut io_fmt;
 
@@ -3510,14 +3715,14 @@ fn enc_svt2_st_direct(
     let mut sz = 0;
 
     let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
-    let frame_sz = ctx.pipe.frame_sz;
+    let step = ctx.pipe.step;
     let mut src = yuv.as_ptr().cast_mut();
     for i in 0..cfg.frames {
         unsafe {
             (*io_ptr).luma = src;
             (*io_ptr).cb = src.add(y_sz);
             (*io_ptr).cr = src.add(cr_off);
-            src = src.add(frame_sz);
+            src = src.add(step);
         }
 
         in_hdr.pts = i as i64;
@@ -3698,12 +3903,12 @@ macro_rules! make_send_avm {
             );
             let mut done = 0;
             let mut sz = 0;
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr();
 
             for i in 0..cfg.frames {
                 ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 let ret = unsafe { avm_codec_encode(ec, img_ptr, i as i64, 1, 0) };
                 if ret != AVM_CODEC_OK {
@@ -3879,13 +4084,13 @@ fn enc_avm_direct(
     let mut done = 0;
     let mut sz = 0;
     let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
-    let frame_sz = ctx.pipe.frame_sz;
+    let step = ctx.pipe.step;
     let mut src = yuv.as_ptr().cast_mut();
 
     for i in 0..cfg.frames {
         unsafe {
             (*img_ptr).planes = [src, src.add(y_sz), src.add(cr_off)];
-            src = src.add(frame_sz);
+            src = src.add(step);
         }
 
         let ret = unsafe { avm_codec_encode(ecp, img_ptr, i as i64, 1, 0) };
@@ -4001,12 +4206,12 @@ fn init_vvenc_crf(cfg: &EncConfig, sc: &Scratch) -> *mut c_void {
 }
 
 #[cfg(feature = "vvenc")]
-const fn vvenc_plane(width: i32, height: i32) -> VvencYuvPlane {
+const fn vvenc_plane(width: i32, height: i32, stride: usize) -> VvencYuvPlane {
     VvencYuvPlane {
         ptr: null_mut(),
         width,
         height,
-        stride: width,
+        stride: stride as i32,
     }
 }
 
@@ -4015,7 +4220,11 @@ const fn vvenc_yuv(pipe: &Pipeline) -> VvencYuvBuffer {
     let (w, h) = (pipe.final_w as i32, pipe.final_h as i32);
     let (hw, hh) = (pipe.half_w as i32, pipe.half_h as i32);
     VvencYuvBuffer {
-        planes: [vvenc_plane(w, h), vvenc_plane(hw, hh), vvenc_plane(hw, hh)],
+        planes: [
+            vvenc_plane(w, h, pipe.y_smp),
+            vvenc_plane(hw, hh, pipe.c_smp),
+            vvenc_plane(hw, hh, pipe.c_smp),
+        ],
         sequence_number: 0,
         cts: 0,
         cts_valid: false,
@@ -4077,7 +4286,7 @@ macro_rules! make_send_vvenc {
             let mut done = 0;
             let mut sz = 0;
             let mut fin = false;
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr();
             // nothing vvenc does to the au modifies payload_size; never reloads
             let cap = au.payload_size as usize;
@@ -4085,7 +4294,7 @@ macro_rules! make_send_vvenc {
 
             for i in 0..cfg.frames {
                 ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 au.payload = out.spare(pend, cap);
 
@@ -4261,7 +4470,7 @@ fn enc_vvenc_direct(
     let mut sz = 0;
     let mut fin = false;
     let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
-    let frame_sz = ctx.pipe.frame_sz;
+    let step = ctx.pipe.step;
     let mut src = yuv.as_ptr().cast_mut();
     // no payload_size change; never reloads
     let cap = au.payload_size as usize;
@@ -4272,7 +4481,7 @@ fn enc_vvenc_direct(
             yb.planes[0].ptr = src.cast();
             yb.planes[1].ptr = src.add(y_sz).cast();
             yb.planes[2].ptr = src.add(cr_off).cast();
-            src = src.add(frame_sz);
+            src = src.add(step);
         }
 
         au.payload = out.spare(pend, cap);
@@ -4608,12 +4817,12 @@ macro_rules! make_send_h26x {
 
             let mut done = 0;
             let mut sz = $hdrs(enc, out);
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr();
 
             for i in 0..cfg.frames {
                 ($conv)(src, sc.conv.as_mut_ptr(), ctx.pipe);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 let n = $step(enc, pic, i as i64, out);
                 if n != 0 {
@@ -4661,12 +4870,12 @@ macro_rules! make_send_h26x_direct {
             let mut done = 0;
             let mut sz = $hdrs(enc, out);
             let (y_sz, cr_off) = (ctx.pipe.enc.y_sz, ctx.pipe.enc.cr_off);
-            let frame_sz = ctx.pipe.frame_sz;
+            let step = ctx.pipe.step;
             let mut src = yuv.as_ptr().cast_mut();
 
             for i in 0..cfg.frames {
                 pic.point(src, y_sz, cr_off);
-                src = unsafe { src.add(frame_sz) };
+                src = unsafe { src.add(step) };
 
                 let n = $step(enc, pic, i as i64, out);
                 if n != 0 {
@@ -4970,6 +5179,186 @@ make_enc_h26x_tq!(
     flush_x264
 );
 
+#[cfg(feature = "dsv2")]
+#[cold]
+#[inline(never)]
+fn build_dsv2_templates(
+    inf: &VidInf,
+    params: &str,
+    zones: &[&'static str],
+    width: u32,
+    height: u32,
+    _: (i32, i32),
+) -> Vec<Arc<[u64]>> {
+    const WORDS: usize = DSV2_ENC_SIZE / size_of::<u64>();
+    let (a, p) = tmpl_alloc(WORDS);
+    let base = p.cast::<Dsv2Enc>();
+    dsv2_base(base, inf, params, width, height);
+
+    let mut v = Vec::with_capacity(zones.len() + 1);
+    v.push(unsafe { a.assume_init() });
+    for z in zones {
+        let (za, zp) = tmpl_alloc(WORDS);
+        let e = zp.cast::<Dsv2Enc>();
+        unsafe {
+            copy_nonoverlapping(base, e, 1);
+            dsv2_zone(&mut *e, z);
+        }
+        v.push(unsafe { za.assume_init() });
+    }
+    v
+}
+
+// 8-bit planar frame out of $conv; $arg once per chunk
+#[cfg(feature = "dsv2")]
+macro_rules! make_enc_dsv2 {
+    ($name:ident, $open:ident, $end:expr, $arg:expr, $conv:expr) => {
+        fn $name(
+            yuv: &mut Vec<u8>,
+            out: &mut dyn Write,
+            cfg: &EncConfig,
+            ctx: &EncWorkerCtx,
+            sc: &mut Scratch,
+            track: &EncTrack,
+        ) -> u64 {
+            let mut enc = $open(cfg);
+            let tracker = Tracker::new(
+                ctx.prog,
+                track.worker_id,
+                cfg.chnk_idx,
+                cfg.frames,
+                track.track_frames,
+                track.crf_score,
+            );
+            let mut sz = 0;
+            let mut src = yuv.as_mut_ptr();
+            let a = ($arg)(ctx.pipe);
+            for i in 1..=cfg.frames {
+                let f = ($conv)(src, sc.conv.as_mut_ptr(), a);
+                sz += enc.step(f, out);
+                tracker.set(i);
+                src = unsafe { src.add(ctx.pipe.step) };
+            }
+            tracker.finish();
+            enc.close();
+            ($end)(yuv);
+            sz
+        }
+    };
+}
+
+#[cfg(feature = "dsv2")]
+const fn open_dsv2(cfg: &EncConfig) -> Dsv2Enc {
+    unsafe { cfg.tmpl.ptr.cast::<Dsv2Enc>().read() }
+}
+
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+fn open_dsv2_crf(cfg: &EncConfig) -> Dsv2Enc {
+    let mut e = open_dsv2(cfg);
+    dsv2_crf(&mut e, unsafe { cfg.crf.unwrap_unchecked() });
+    e
+}
+
+#[cfg(feature = "dsv2")]
+const fn samples(p: &Pipeline) -> usize {
+    p.enc.frame_sz / 2
+}
+
+// raw is converted in place, file is not written to; unpack pads last row to 4
+#[cfg(feature = "dsv2")]
+const fn conv_8b_sz(strat: &DecStrat, map: bool, inf: &VidInf, p: &Pipeline) -> usize {
+    if !inf.is_10b || strat.is_raw() && !map {
+        0
+    } else if map {
+        samples(p)
+    } else {
+        samples(p) + (p.half_w.wrapping_neg() & 3)
+    }
+}
+
+#[cfg(feature = "dsv2")]
+const fn dims(p: &Pipeline) -> (usize, usize) {
+    (p.final_w, p.final_h)
+}
+
+#[cfg(feature = "dsv2")]
+fn unpack_8b(s: *const u8, d: *mut u8, n: usize) -> *mut u8 {
+    unsafe { xav_unpack_8b(s, d, n) };
+    d
+}
+
+#[cfg(feature = "dsv2")]
+fn unpack_8b_rem(s: *const u8, d: *mut u8, (w, h): (usize, usize)) -> *mut u8 {
+    unsafe { xav_unpack_8b_rem(s, d, w, h) };
+    d
+}
+
+#[cfg(feature = "dsv2")]
+make_enc_dsv2!(
+    enc_dsv2_direct,
+    open_dsv2,
+    Vec::clear,
+    |_: &Pipeline| (),
+    |s: *mut u8, _: *mut u8, (): ()| s
+);
+#[cfg(feature = "dsv2")]
+make_enc_dsv2!(
+    enc_dsv2_raw,
+    open_dsv2,
+    Vec::clear,
+    samples,
+    |s: *mut u8, _: *mut u8, n: usize| {
+        unsafe { xav_conv_8b(s, s, n) };
+        s
+    }
+);
+// file is not written to
+#[cfg(feature = "dsv2")]
+make_enc_dsv2!(
+    enc_dsv2_map,
+    open_dsv2,
+    Vec::clear,
+    samples,
+    |s: *mut u8, d: *mut u8, n: usize| {
+        unsafe { xav_conv_8b(s, d, n) };
+        d
+    }
+);
+#[cfg(feature = "dsv2")]
+make_enc_dsv2!(enc_dsv2_unpack, open_dsv2, Vec::clear, samples, unpack_8b);
+#[cfg(feature = "dsv2")]
+make_enc_dsv2!(
+    enc_dsv2_unpack_rem,
+    open_dsv2,
+    Vec::clear,
+    dims,
+    unpack_8b_rem
+);
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+make_enc_dsv2!(
+    enc_dsv2_lib,
+    open_dsv2_crf,
+    |_: &mut Vec<u8>| (),
+    |_: &Pipeline| (),
+    |s: *mut u8, _: *mut u8, (): ()| s
+);
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+make_enc_dsv2!(
+    enc_dsv2_lib_unpack,
+    open_dsv2_crf,
+    |_: &mut Vec<u8>| (),
+    samples,
+    unpack_8b
+);
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+make_enc_dsv2!(
+    enc_dsv2_lib_unpack_rem,
+    open_dsv2_crf,
+    |_: &mut Vec<u8>| (),
+    dims,
+    unpack_8b_rem
+);
+
 #[cfg(test)]
 pub mod test_access {
     use super::*;
@@ -5023,6 +5412,7 @@ pub mod test_access {
                         | DecStrat::HwNv12To10Stride
                         | DecStrat::HwNv12CropTo10 { .. }
                 ),
+                false,
                 inf,
                 pipe,
                 &tmpls,

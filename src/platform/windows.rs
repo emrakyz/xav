@@ -7,7 +7,14 @@ use core::{
 };
 use std::os::windows::ffi::OsStrExt as _;
 
-use crate::{error::Xerr, mkv_mux::Mux, path::Path, progs::ProgsBar};
+#[cfg(feature = "ffv1")]
+use crate::mkv_mux::SLICES;
+use crate::{
+    error::Xerr,
+    mkv_mux::{Mux, NAL, PLAIN},
+    path::Path,
+    progs::ProgsBar,
+};
 
 type Handle = *mut c_void;
 type Hioring = *mut c_void;
@@ -79,6 +86,12 @@ struct Overlapped {
     event: Handle,
 }
 
+#[repr(C)]
+struct MemRange {
+    addr: *const c_void,
+    bytes: usize,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateFileW(
@@ -111,6 +124,8 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
     fn VirtualAlloc(addr: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
     fn VirtualFree(addr: *mut c_void, size: usize, kind: u32) -> i32;
+    fn VirtualUnlock(addr: *const c_void, size: usize) -> i32;
+    fn PrefetchVirtualMemory(proc: Handle, n: usize, ranges: *const MemRange, flags: u32) -> i32;
     fn SetFileInformationByHandle(file: Handle, class: i32, info: *const c_void, size: u32) -> i32;
     fn DeviceIoControl(
         device: Handle,
@@ -218,6 +233,26 @@ impl Mmap {
         })
     }
 
+    // vector reads may pass file end, only last page is there
+    pub fn padded(path: &Path) -> Option<Self> {
+        let m = Self::open(path).ok()?;
+        (m.len.wrapping_neg() % 4096 >= 128).then_some(m)
+    }
+
+    pub fn load(&self, at: usize, n: usize) {
+        const SELF: isize = -1;
+        let r = MemRange {
+            addr: unsafe { self.view.add(at) }.cast(),
+            bytes: n,
+        };
+        unsafe { PrefetchVirtualMemory(SELF as Handle, 1, &raw const r, 0) };
+    }
+
+    // not locked, documented to leave working set
+    pub fn unload(&self, at: usize, n: usize) {
+        unsafe { VirtualUnlock(self.view.add(at).cast(), n) };
+    }
+
     #[inline]
     pub const fn slice(&self) -> &[u8] {
         unsafe { from_raw_parts(self.view, self.len) }
@@ -235,6 +270,12 @@ impl Drop for Mmap {
 }
 
 unsafe impl Sync for Mmap {}
+
+// not known, input loads again
+#[cfg(feature = "ffv1")]
+pub const fn mapped() -> usize {
+    0
+}
 
 struct Buf {
     ptr: *mut u8,
@@ -484,17 +525,21 @@ fn ring_write(file: Handle, mux: &Mux, progs: &mut ProgsBar) -> Result<(), Xerr>
     let mut w = IoRingWriter::new(file, RING_BUFS, cap)?;
     let total: usize = mux.clusters.iter().map(|c| c.len()).sum();
 
-    match (mux.subs_empty(), mux.is_nal) {
-        (true, false) => ring_segments::<false, false>(mux, &mut w, &segs, total, progs)?,
-        (false, false) => ring_segments::<true, false>(mux, &mut w, &segs, total, progs)?,
-        (true, true) => ring_segments::<false, true>(mux, &mut w, &segs, total, progs)?,
-        (false, true) => ring_segments::<true, true>(mux, &mut w, &segs, total, progs)?,
+    match (mux.subs_empty(), mux.kind) {
+        (true, PLAIN) => ring_segments::<false, PLAIN>(mux, &mut w, &segs, total, progs)?,
+        (false, PLAIN) => ring_segments::<true, PLAIN>(mux, &mut w, &segs, total, progs)?,
+        #[cfg(feature = "ffv1")]
+        (true, SLICES) => ring_segments::<false, SLICES>(mux, &mut w, &segs, total, progs)?,
+        #[cfg(feature = "ffv1")]
+        (false, SLICES) => ring_segments::<true, SLICES>(mux, &mut w, &segs, total, progs)?,
+        (true, _) => ring_segments::<false, NAL>(mux, &mut w, &segs, total, progs)?,
+        (false, _) => ring_segments::<true, NAL>(mux, &mut w, &segs, total, progs)?,
     }
     w.drain()?;
     Ok(())
 }
 
-fn ring_segments<const HAS_SUBS: bool, const IS_NAL: bool>(
+fn ring_segments<const HAS_SUBS: bool, const KIND: u8>(
     mux: &Mux,
     w: &mut IoRingWriter,
     segs: &[(usize, usize)],
@@ -511,7 +556,7 @@ fn ring_segments<const HAS_SUBS: bool, const IS_NAL: bool>(
         } else {
             let (c0, c1) = segs[ui - 1];
             let seg: usize = mux.plans[c0..c1].iter().map(|p| p.size).sum();
-            mux.build_clusters::<HAS_SUBS, IS_NAL>(&mut buf[..seg], c0, c1, None);
+            mux.build_clusters::<HAS_SUBS, KIND>(&mut buf[..seg], c0, c1, None);
             seg
         };
         unsafe { _mm_sfence() };

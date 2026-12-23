@@ -53,8 +53,12 @@ unsafe extern "system" {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn xav_plat_wait(addr: *const u32, val: u32) {
+pub extern "C" fn xav_plat_wait(addr: *const u32, val: u32) {
     unsafe { WaitOnAddress(addr.cast(), (&raw const val).cast(), 4, u32::MAX) };
+}
+
+pub fn wait_ms(addr: *const u32, val: u32, ms: u64) {
+    unsafe { WaitOnAddress(addr.cast(), (&raw const val).cast(), 4, ms as u32) };
 }
 
 #[unsafe(no_mangle)]

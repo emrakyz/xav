@@ -11,7 +11,7 @@ keywords = ["av1", "av2", "vvc", "cvvdp", "video", "multimedia", "encoding", "qu
 categories = ["multimedia::video", "command-line-utilities"]
 
 [features]
-default = [ "vship","cuda","svtav2","avm","vvenc","x265","x264" ]
+default = [ "vship","cuda","svtav2","avm","vvenc","x265","x264","dsv2","ffv1" ]
 vship = []
 cuda = []
 svtav2 = []
@@ -19,6 +19,8 @@ avm = []
 vvenc = []
 x265 = []
 x264 = []
+dsv2 = []
+ffv1 = []
 svt-essential = []
 
 [build-dependencies]

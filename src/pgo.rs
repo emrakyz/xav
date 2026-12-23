@@ -3,10 +3,10 @@ use crate::{
     audio::{AuSpec, enc_au_streams},
     crop::detect_crop,
     error::Xerr,
-    source::{ff_quiet, get_au_streams, get_vidinf},
     lavf::AuDecoder,
     path::Path,
     scal,
+    source::{ff_quiet, get_au_streams, get_vidinf},
     thread::available_parallelism,
 };
 

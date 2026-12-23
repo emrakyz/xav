@@ -2,6 +2,8 @@ use core::fmt::Arguments;
 
 #[cfg(feature = "avm")]
 use crate::avmerr::val as avm_val;
+#[cfg(feature = "dsv2")]
+use crate::dsv2::val as dsv2_val;
 #[cfg(feature = "svtav2")]
 use crate::svt2err::val as svt2_val;
 #[cfg(feature = "vvenc")]
@@ -11,7 +13,7 @@ use crate::x264err::val as x264_val;
 #[cfg(feature = "x265")]
 use crate::x265err::val as x265_val;
 use crate::{
-    encoder::Encoder::{self, Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
+    encoder::Encoder::{self, Avm, Dsv2, Ffv1, SvtAv1, SvtAv2, Vvenc, X264, X265},
     error::Xerr,
     svterr::val as svt_val,
     util::{C, N, R, W, Y},
@@ -155,5 +157,16 @@ pub fn val(enc: Encoder, params: &str) -> Result<(), Xerr> {
         X264 => x264_val(params),
         #[cfg(not(feature = "x264"))]
         X264 => Ok(()),
+        #[cfg(feature = "dsv2")]
+        Dsv2 => dsv2_val(params),
+        #[cfg(not(feature = "dsv2"))]
+        Dsv2 => Ok(()),
+        Ffv1 => {
+            if params.is_empty() {
+                Ok(())
+            } else {
+                Err(err(params, format_args!("{Y}ffv1 takes no parameters")))
+            }
+        }
     }
 }

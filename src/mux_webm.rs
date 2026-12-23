@@ -8,7 +8,6 @@ use crate::{
     audio::AuStream,
     byte_range::ByteRange,
     error::Xerr,
-    source::VidInf,
     mkv::{
         ebml::vint_size as vint_len,
         element::{id_size as id_len, uint_size as uint_len},
@@ -18,6 +17,7 @@ use crate::{
     opus::read,
     path::{Path, PathBuf},
     platform::Mmap,
+    source::VidInf,
 };
 
 const ID_SEGMENT: u32 = 0x1853_8067;
@@ -280,7 +280,7 @@ pub fn mux_webm(
     inf: &VidInf,
     dims: (u32, u32),
     au: &[(AuStream, PathBuf)],
-) -> Result<(), Xerr> {
+) -> Result<u64, Xerr> {
     let (w, h) = (u64::from(dims.0), u64::from(dims.1));
     let (fps_num, fps_den) = (u64::from(inf.fps_num), u64::from(inf.fps_den));
 
@@ -297,6 +297,7 @@ pub fn mux_webm(
 
     let mut blocks: Vec<Blk> = Vec::with_capacity(inf.frames);
     let mut gi = 0u64;
+    let mut n_bytes = 0u64;
     let mut frames = Vec::new();
     for m in &vmaps {
         let buf = m.slice();
@@ -313,6 +314,7 @@ pub fn mux_webm(
                 range: *r,
             });
             gi += 1;
+            n_bytes += r.len as u64;
         }
     }
 
@@ -405,7 +407,8 @@ pub fn mux_webm(
                 n += put_block(b.track, rel, b.kf, b.range.slice(b.data), base.add(n));
             }
         }
-    })
+    })?;
+    Ok(n_bytes)
 }
 
 #[cfg(target_os = "linux")]

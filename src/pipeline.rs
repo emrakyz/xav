@@ -1,6 +1,8 @@
 #[cfg(feature = "vship")]
 use crate::progs::ProgsTrack;
 use crate::{
+    dec::CropCalc,
+    pack::{SHIFT_CHUNK, UNPACK_CHUNK, calc_8b_sz, calc_packed_sz},
     source::{
         DecStrat,
         DecStrat::{
@@ -10,7 +12,6 @@ use crate::{
         },
         VidInf,
     },
-    pack::{SHIFT_CHUNK, UNPACK_CHUNK, calc_8b_sz, calc_packed_sz},
 };
 
 #[cfg(feature = "vship")]
@@ -55,8 +56,13 @@ pub struct Pipeline {
     pub half_w: usize,
     pub half_h: usize,
     pub frame_sz: usize,
+    // bytes to next frame
+    pub step: usize,
     pub met: Planes,
     pub enc: Planes,
+    // strides of encoder input in samples
+    pub y_smp: usize,
+    pub c_smp: usize,
     pub conv_buf_sz: usize,
     #[cfg(feature = "vship")]
     pub unpack_buf_sz: usize,
@@ -119,8 +125,11 @@ impl Pipeline {
             half_w: final_w / 2,
             half_h: final_h / 2,
             frame_sz,
+            step: frame_sz,
             met,
             enc,
+            y_smp: final_w,
+            c_smp: final_w / 2,
             conv_buf_sz,
             #[cfg(feature = "vship")]
             unpack_buf_sz,
@@ -131,5 +140,28 @@ impl Pipeline {
             nv12_y_iters: met.y_sz / SHIFT_CHUNK,
             nv12_c_iters: met.uv_sz / (2 * SHIFT_CHUNK),
         }
+    }
+
+    // planes of whole frame, crop by offsets
+    #[must_use]
+    pub const fn in_file(&self, inf: &VidInf) -> CropCalc {
+        let v = (inf.height - self.final_h as u32) / 2;
+        let h = (inf.width - self.final_w as u32) / 2;
+        CropCalc::new(inf, (v, h), 1 + inf.is_10b as usize, false)
+    }
+
+    // encoder input is file, 8bit still by way of conversion; returns 1st sample in frame
+    pub const fn map(&mut self, inf: &VidInf, step: usize) -> usize {
+        let c = self.in_file(inf);
+        self.step = step;
+        if inf.is_10b {
+            self.enc.y_sz = c.u_start - c.y_start;
+            self.enc.cr_off = c.v_start - c.y_start;
+            self.enc.y_stride = c.y_stride;
+            self.enc.c_stride = c.uv_stride;
+            self.y_smp = inf.width as usize;
+            self.c_smp = self.y_smp / 2;
+        }
+        c.y_start
     }
 }

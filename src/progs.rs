@@ -8,18 +8,23 @@ use core::{
         AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{Relaxed, Release},
     },
-    time::Duration as Durat,
 };
 
+#[cfg(windows)]
+use crate::plat::{wait_ms as futex_wait_ms, xav_plat_wake as futex_wake};
+#[cfg(target_os = "linux")]
+use crate::sys::{futex_wait_ms, futex_wake};
 use crate::{
     chunk::{Chunk, PRIOR_SECS},
     clk::Mono,
-    source::VidInf,
     io::{Write as _, print_fmt, stdout as io_stdout},
-    thread::{JoinHandle, park_state, sleep, spawn},
+    source::VidInf,
+    thread::{JoinHandle, park_state, spawn},
 };
 
 pub const INTERVAL_MS: u64 = 512;
+// 1 ends display wait; not in Shared, trackers read that
+static WAKE: AtomicU32 = AtomicU32::new(0);
 
 // FMTSLOT -> 7+1+4+18+17+160+16+3+17+6+16+3+15+3 = 286
 // + 6 for line sept; rest is store overshoot slack
@@ -152,7 +157,6 @@ pub fn monitor_au(
 struct Shared {
     boards: Vec<Slot>,
     processed: AtomicUsize,
-    stop: AtomicBool,
     start: Mono,
     tot_chnks: usize,
     tot_frames: usize,
@@ -176,7 +180,8 @@ pub struct ProgsTrack {
 
 impl Drop for ProgsTrack {
     fn drop(&mut self) {
-        self.inner.stop.store(true, Relaxed);
+        WAKE.store(1, Release);
+        futex_wake(WAKE.as_ptr());
     }
 }
 
@@ -198,7 +203,6 @@ impl ProgsTrack {
         let inner = Arc::new(Shared {
             boards: repeat_with(Slot::new).take(worker_cnt).collect(),
             processed: AtomicUsize::new(0),
-            stop: AtomicBool::new(false),
             start: Mono::now(),
             tot_chnks: chnks.len(),
             tot_frames,
@@ -211,6 +215,7 @@ impl ProgsTrack {
         });
 
         let disp = Arc::clone(&inner);
+        WAKE.store(0, Relaxed);
         let handle = spawn(move || display_loop(&disp));
 
         (Self { inner }, handle)
@@ -310,7 +315,9 @@ impl Tracker {
         feature = "avm",
         feature = "vvenc",
         feature = "x264",
-        feature = "x265"
+        feature = "x265",
+        feature = "dsv2",
+        feature = "ffv1"
     ))]
     #[inline]
     pub fn set(&self, n: usize) {
@@ -356,9 +363,9 @@ fn display_loop(s: &Shared) {
         fps_den: s.fps_den,
     };
     loop {
-        sleep(Durat::from_millis(INTERVAL_MS));
+        futex_wait_ms(WAKE.as_ptr(), 0, INTERVAL_MS);
         unsafe { xav_svt_drain_tick(nb) };
-        if s.stop.load(Relaxed) {
+        if WAKE.load(Relaxed) != 0 {
             break;
         }
         unsafe { xav_pb_draw(&raw const dw) }

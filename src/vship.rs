@@ -15,8 +15,8 @@ use core::{
 
 use crate::{
     error::{Xerr, Xerr::Msg, fatal},
-    source::VidInf,
     fs::read_to_string,
+    source::VidInf,
     vship::{
         VshipChromaLocation::{Left, TopLeft},
         VshipColorFamily::Yuv,
@@ -491,7 +491,7 @@ pub fn init_device() -> Result<(), Xerr> {
 }
 
 impl VshipProcessor {
-    pub fn new(
+    pub fn new<const DIS_10B: bool>(
         width: u32,
         height: u32,
         inf: &VidInf,
@@ -500,7 +500,7 @@ impl VshipProcessor {
         disp: Option<Disp>,
     ) -> Result<Self, Xerr> {
         let src = create_yuv_colorspace(width, height, inf.is_10b, inf);
-        let dis = create_yuv_colorspace(width, height, true, inf);
+        let dis = create_yuv_colorspace(width, height, DIS_10B, inf);
         let mut handler: *mut c_void = null_mut();
 
         let ret = if use_cvvdp {
@@ -684,7 +684,7 @@ fn create_yuv_colorspace(width: u32, height: u32, is_10b: bool, inf: &VidInf) ->
     };
 
     let range_val = match inf.color_range {
-        2 => Full,
+        1 => Full,
         _ => Limited,
     };
 

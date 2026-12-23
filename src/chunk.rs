@@ -12,12 +12,12 @@ use crate::{
     clk::Mono,
     copy::demux_extras,
     error::Xerr,
-    source::{AVMEDIA_TYPE_AUDIO, VidInf},
     fs::{File, read_dir, read_to_string as read_to_str, write_at},
     io::{Write as _, print_fmt, stdout},
     mkv_mux::{AudioSrc, Aux, mux_mkv},
     mux_webm::mux_webm,
     path::{Path, PathBuf},
+    source::{AVMEDIA_TYPE_AUDIO, VidInf},
     sync::OnceLock,
 };
 
@@ -235,7 +235,7 @@ pub fn merge_out(
     au: &[(AuStream, PathBuf)],
     crop: (u32, u32),
     vary: bool,
-) -> Result<(), Xerr> {
+) -> Result<u64, Xerr> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for e in read_dir(enc_dir)?.filter_map(Result::ok) {
         let p = e.path();

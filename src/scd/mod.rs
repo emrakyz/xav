@@ -10,10 +10,10 @@ use alloc::{string::ToString as _, vec::Vec};
 use crate::{
     chan::SpscRing,
     error::Xerr,
-    source::{VidDecoder, VidInf},
     fs::write as fs_write,
     path::Path,
     progs::ProgsBar,
+    source::{VidDecoder, VidInf},
     thread::{available_parallelism, spawn},
 };
 

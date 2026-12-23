@@ -21,7 +21,6 @@ use crate::{
         AuStreams::{All, Specific},
     },
     error::Xerr,
-    source::get_au_streams,
     fs::{File, write},
     io::{BUF as SINK, BufWriter, Write as _},
     lavf::AuDecoder,
@@ -29,6 +28,7 @@ use crate::{
     opus::{Encoder, FRAME},
     path::{Path, PathBuf},
     progs::{ProgsBar, monitor_au},
+    source::get_au_streams,
     thread::{ScopedJoinHandle, available_parallelism, scope, sleep},
 };
 

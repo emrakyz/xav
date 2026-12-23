@@ -11,11 +11,11 @@ use crate::{
     chunk::Chunk,
     dec::Bufs,
     error::{Xerr, fatal},
+    path::Path,
     source::{
         DecStrat::{self, B10Fast, B10FastRem, B10Raw, B10RawStride, B10StrideRem},
         VidDecoder, VidInf,
     },
-    path::Path,
     thread::available_parallelism,
     util::assume_unreachable,
     worker::WorkPkg,
@@ -73,6 +73,21 @@ unsafe extern "C" {
     fn xav_dsgr(c: *const c_void);
     #[cfg(feature = "vship")]
     fn xav_dsgq(c: *const c_void);
+}
+
+#[cfg(feature = "ffv1")]
+unsafe extern "C" {
+    static mut xav_sj: [u8; 3200];
+    static mut xav_gtc: u64;
+}
+
+// runner needs zeroed rings & thread ids; ffv1 runs twice
+#[cfg(feature = "ffv1")]
+pub fn rearm() {
+    unsafe {
+        xav_sj = [0; 3200];
+        xav_gtc = 0;
+    }
 }
 
 #[unsafe(no_mangle)]

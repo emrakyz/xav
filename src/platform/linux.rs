@@ -6,15 +6,17 @@ use core::{
     slice::{from_raw_parts, from_raw_parts_mut},
 };
 
+#[cfg(feature = "ffv1")]
+use crate::{fs::read, mkv_mux::SLICES};
 use crate::{
     error::Xerr,
     fs::{File, OpenOptions},
-    mkv_mux::Mux,
+    mkv_mux::{Mux, NAL, PLAIN},
     path::Path,
     progs::ProgsBar,
     sys::{
-        MADV_HUGEPAGE, MADV_SEQUENTIAL, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE, Statfs,
-        madvise, mmap, munmap, statfs,
+        MADV_DONTNEED, MADV_HUGEPAGE, MADV_POPULATE_READ, MADV_SEQUENTIAL, MAP_ANONYMOUS, MAP_FIXED,
+        MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE, Statfs, madvise, mmap, munmap, statfs,
     },
     uring::RingWriter,
 };
@@ -38,6 +40,49 @@ impl Mmap {
         })
     }
 
+    // zero page after file, vector reads may pass end
+    pub fn padded(path: &Path) -> Option<Self> {
+        const HUGE: usize = 2 << 20;
+        let f = File::open(path).ok()?;
+        let len = f.size().ok()? as usize;
+        // kernel aligns to huge page only if length is multiple
+        let cap = (len + 4096).next_multiple_of(HUGE);
+        let ptr = unsafe {
+            let p = mmap(
+                null_mut(),
+                cap,
+                PROT_READ,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            mmap(p, len, PROT_READ, MAP_PRIVATE | MAP_FIXED, f.as_raw_fd(), 0)
+        };
+        if (ptr as isize) < 0 {
+            return None;
+        }
+        let m = Self {
+            ptr: ptr.cast(),
+            len,
+        };
+        m.advise(MADV_HUGEPAGE);
+        Some(m)
+    }
+
+    // from page cache or disk, in order
+    pub fn load(&self, at: usize, n: usize) {
+        self.part(at, n, MADV_POPULATE_READ);
+    }
+
+    pub fn unload(&self, at: usize, n: usize) {
+        self.part(at, n, MADV_DONTNEED);
+    }
+
+    fn part(&self, at: usize, n: usize, advice: i32) {
+        let from = at & !4095;
+        unsafe { madvise(self.ptr.add(from).cast_mut().cast(), at + n - from, advice) };
+    }
+
     #[inline]
     pub const fn slice(&self) -> &[u8] {
         unsafe { from_raw_parts(self.ptr, self.len) }
@@ -56,6 +101,14 @@ impl Drop for Mmap {
 }
 
 unsafe impl Sync for Mmap {}
+
+// bytes of files in page tables
+#[cfg(feature = "ffv1")]
+pub fn mapped() -> usize {
+    let v = read("/proc/self/statm").unwrap_or_default();
+    let n = v.split(|&c| c == b' ').nth(2).unwrap_or_default();
+    n.iter().fold(0, |n, &c| n * 10 + usize::from(c - b'0')) * 4096
+}
 
 const TMPFS_MAGIC: i64 = 0x0102_1994;
 const RAMFS_MAGIC: i64 = 0x8584_58f6;
@@ -136,11 +189,15 @@ fn ring_write(out: &Path, mux: &Mux, progs: &mut ProgsBar) -> Result<(), Xerr> {
     let mut w = RingWriter::new(file.as_raw_fd(), RING_BUFS, cap)?;
     let total: usize = mux.clusters.iter().map(|c| c.len()).sum();
 
-    match (mux.subs_empty(), mux.is_nal) {
-        (true, false) => ring_segments::<false, false>(mux, &mut w, &segs, total, progs)?,
-        (false, false) => ring_segments::<true, false>(mux, &mut w, &segs, total, progs)?,
-        (true, true) => ring_segments::<false, true>(mux, &mut w, &segs, total, progs)?,
-        (false, true) => ring_segments::<true, true>(mux, &mut w, &segs, total, progs)?,
+    match (mux.subs_empty(), mux.kind) {
+        (true, PLAIN) => ring_segments::<false, PLAIN>(mux, &mut w, &segs, total, progs)?,
+        (false, PLAIN) => ring_segments::<true, PLAIN>(mux, &mut w, &segs, total, progs)?,
+        #[cfg(feature = "ffv1")]
+        (true, SLICES) => ring_segments::<false, SLICES>(mux, &mut w, &segs, total, progs)?,
+        #[cfg(feature = "ffv1")]
+        (false, SLICES) => ring_segments::<true, SLICES>(mux, &mut w, &segs, total, progs)?,
+        (true, _) => ring_segments::<false, NAL>(mux, &mut w, &segs, total, progs)?,
+        (false, _) => ring_segments::<true, NAL>(mux, &mut w, &segs, total, progs)?,
     }
     w.drain()?;
     Ok(())
@@ -153,7 +210,7 @@ struct Seg {
     frames: usize,
 }
 
-fn ring_segments<const HAS_SUBS: bool, const IS_NAL: bool>(
+fn ring_segments<const HAS_SUBS: bool, const KIND: u8>(
     mux: &Mux,
     w: &mut RingWriter,
     segs: &[Seg],
@@ -170,7 +227,7 @@ fn ring_segments<const HAS_SUBS: bool, const IS_NAL: bool>(
         } else {
             // ui >= 1 so ui-1 indexes segs; bytes <= cap
             let sg = unsafe { segs.get_unchecked(ui - 1) };
-            mux.build_clusters::<HAS_SUBS, IS_NAL>(
+            mux.build_clusters::<HAS_SUBS, KIND>(
                 unsafe { buf.get_unchecked_mut(..sg.bytes) },
                 sg.c0,
                 sg.c1,

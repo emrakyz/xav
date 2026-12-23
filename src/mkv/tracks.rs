@@ -185,9 +185,10 @@ fn video_body(out: &mut [u8], t: &Track<'_>) -> usize {
             out.get_unchecked_mut(en..),
         );
         en += write_bytes(CODEC_ID, t.codec_id, out.get_unchecked_mut(en..));
+        // size before private, mediainfo checks ffv1 slice count vs width
+        en += write_video(out.get_unchecked_mut(en..), t);
         en += write_bytes(CODEC_PRIVATE, t.codec_private, out.get_unchecked_mut(en..));
         en += write_bytes(CODEC_NAME, t.codec_name, out.get_unchecked_mut(en..));
-        en += write_video(out.get_unchecked_mut(en..), t);
     }
     en
 }

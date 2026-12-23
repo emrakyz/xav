@@ -202,6 +202,8 @@ global xav_ds2q
 %endif
 global xav_gr
 global xav_gwo
+global xav_sj
+global xav_gtc
 global xav_amap
 global xav_sarg
 global xav_sgk
@@ -224,6 +226,7 @@ xav_dp:  resb 128
 xav_ro:  resb RO
 xav_fp:  resb 192
 xav_op:  resb 128
+xav_sj:
 sj:      resb RSZ
 sf:      resb RSZ
 rec:     resb 64*(ST + 2)
@@ -1309,6 +1312,7 @@ alignb 64
 xav_gr:  resb GR
 gof:     resq 8
 gi:      resq 6
+xav_gtc:
 gtc:     resq 1
 gpq:     resq 2
 xav_gwo: resd 1

@@ -39,10 +39,13 @@ pub const PROT_READ: i32 = 1;
 pub const PROT_WRITE: i32 = 2;
 pub const MAP_SHARED: i32 = 1;
 pub const MAP_PRIVATE: i32 = 2;
+pub const MAP_FIXED: i32 = 0x10;
 pub const MAP_ANONYMOUS: i32 = 0x20;
 pub const MADV_SEQUENTIAL: i32 = 2;
+pub const MADV_DONTNEED: i32 = 4;
 pub const MADV_HUGEPAGE: i32 = 14;
 pub const MADV_NOHUGEPAGE: i32 = 15;
+pub const MADV_POPULATE_READ: i32 = 22;
 
 #[repr(C)]
 pub struct Statfs {
@@ -192,6 +195,14 @@ pub fn clock_real() -> (u64, u32) {
 #[inline(never)]
 pub fn futex_wait(addr: *const u32, val: u32) {
     syscall!(202, addr, 128i32, val, 0usize);
+}
+
+// under 1 s
+#[cold]
+#[inline(never)]
+pub fn futex_wait_ms(addr: *const u32, val: u32, ms: u64) {
+    let t = [0, ms * 1_000_000];
+    syscall!(202, addr, 128i32, val, t.as_ptr());
 }
 
 #[cold]

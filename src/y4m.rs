@@ -1,24 +1,103 @@
+use alloc::collections::BTreeSet;
 #[cfg(target_os = "linux")]
 use alloc::{
     string::{String, ToString as _},
     vec::Vec,
 };
-use core::hint::cold_path;
+use core::{hint::cold_path, ptr::write};
 
 #[cfg(target_os = "linux")]
 use crate::sys::dup2;
+use crate::{
+    chunk::Chunk,
+    dec::Bufs,
+    error::fatal,
+    io::{BufRead as _, BufReader, IsPipe as _, Read as _, Stdin, stdin},
+    path::Path,
+    pipeline::Pipeline,
+    platform::Mmap,
+    source::bad_fmt,
+    worker::WorkPkg,
+};
 #[cfg(target_os = "linux")]
 use crate::{
-    chunk::{Chunk, get_resume},
+    chunk::get_resume,
     fs::{read, read_dir, read_link},
-    path::Path,
     process::{Command, Stdio, id},
 };
-use crate::{
-    error::fatal,
-    source::bad_fmt,
-    io::{BufRead as _, BufReader, IsPipe as _, Read as _, Stdin, stdin},
-};
+
+// y4m file mapped, frames used in place
+pub struct Y4mMap {
+    map: Mmap,
+    at: usize,
+    // FRAME line included
+    pub step: usize,
+}
+
+impl Y4mMap {
+    // none if FRAME lines have parameters
+    #[cold]
+    #[inline(never)]
+    pub fn open(path: &Path, raw: usize) -> Option<Self> {
+        const FRAME: usize = b"FRAME\n".len();
+        let map = Mmap::padded(path)?;
+        let s = map.slice();
+        let at = s.iter().position(|&c| c == b'\n')? + 1;
+        let step = raw + FRAME;
+        let ok = s.starts_with(b"YUV4MPEG2") && (s.len() - at).is_multiple_of(step);
+        ok.then_some(Self {
+            map,
+            at: at + FRAME,
+            step,
+        })
+    }
+
+    pub const fn frame(&self, i: usize) -> *const u8 {
+        unsafe { self.map.slice().as_ptr().add(self.at + i * self.step) }
+    }
+
+    pub fn load(&self, i: usize) {
+        self.map.load(self.at + i * self.step, self.step);
+    }
+
+    pub fn unload(&self, i: usize, n: usize) {
+        self.map.unload(self.at + i * self.step, n * self.step);
+    }
+
+    // packages get places of frames; at is 1st sample in frame
+    pub fn chnks(
+        &self,
+        chnks: &[Chunk],
+        skip: &BTreeSet<u16>,
+        bufs: &Bufs,
+        at: usize,
+        pipe: &Pipeline,
+        tx: &dyn Fn(*mut WorkPkg),
+    ) {
+        for c in chnks.iter().filter(|c| !skip.contains(&c.idx)) {
+            let p = bufs.take();
+            let k = unsafe { &mut *p };
+            // last chunk of package is over
+            self.unload(k.chnk.start, k.frame_cnt);
+            k.set(
+                *c,
+                c.end - c.start,
+                pipe.final_w as u32,
+                pipe.final_h as u32,
+            );
+            // never dropped, packages leak
+            unsafe {
+                let f = self.frame(c.start).add(at).cast_mut();
+                write(&raw mut k.yuv, Vec::from_raw_parts(f, 0, self.step));
+            }
+            tx(p);
+            // ahead of encoder, in order of file
+            for i in c.start..c.end {
+                self.load(i);
+            }
+        }
+    }
+}
 
 #[cold]
 #[inline(never)]

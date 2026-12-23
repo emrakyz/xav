@@ -9,12 +9,14 @@ use core::mem::size_of;
 #[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
 use core::{fmt::Arguments, ptr::copy_nonoverlapping};
 
-#[cfg(any(feature = "x264", feature = "x265"))]
-use crate::source::gcd;
+#[cfg(all(feature = "dsv2", feature = "vship"))]
+use crate::dsv2::DSV2_CRF_MAX;
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::fmath::FloatExt as _;
 #[cfg(any(feature = "vvenc", feature = "x264", feature = "x265"))]
 use crate::io::Write as _;
+#[cfg(any(feature = "x264", feature = "x265"))]
+use crate::source::gcd;
 #[cfg(any(feature = "vship", test))]
 use crate::svt::{MAX_QP_VALUE, SVT_AV1_RC_MODE_CQP_OR_CRF};
 #[cfg(feature = "svtav2")]
@@ -24,13 +26,14 @@ use crate::svt2::{SvtAv2EncConfiguration, svt_av2_enc_parse_parameter};
     feature = "avm",
     feature = "vvenc",
     feature = "x264",
-    feature = "x265"
+    feature = "x265",
+    feature = "dsv2"
 )))]
 use crate::util::assume_unreachable;
 #[cfg(all(feature = "vvenc", feature = "vship"))]
 use crate::vvenc::VVENC_MAX_QP;
 use crate::{
-    Encoder::{Avm, SvtAv1, SvtAv2, Vvenc, X264, X265},
+    Encoder::{Avm, Dsv2, Ffv1, SvtAv1, SvtAv2, Vvenc, X264, X265},
     source::{Mastering, VidInf},
     svt::{
         ChromaPoints, ContentLightLevel, EbSvtAv1EncConfiguration, MasteringDisplayInfo,
@@ -47,6 +50,8 @@ pub enum Encoder {
     Vvenc,
     X265,
     X264,
+    Dsv2,
+    Ffv1,
 }
 
 impl Encoder {
@@ -63,6 +68,10 @@ impl Encoder {
             "x265" => Some(X265),
             #[cfg(feature = "x264")]
             "x264" => Some(X264),
+            #[cfg(feature = "dsv2")]
+            "dsv2" => Some(Dsv2),
+            #[cfg(feature = "ffv1")]
+            "ffv1" => Some(Ffv1),
             _ => None,
         }
     }
@@ -73,6 +82,8 @@ impl Encoder {
             Vvenc => "266",
             X265 => "265",
             X264 => "264",
+            Dsv2 => "dsv",
+            Ffv1 => "fv1",
         }
     }
 
@@ -83,6 +94,8 @@ impl Encoder {
             Vvenc => b"V_MPEGI/ISO/VVC",
             X265 => b"V_MPEGH/ISO/HEVC",
             X264 => b"V_MPEG4/ISO/AVC",
+            Dsv2 => b"V_DSV2",
+            Ffv1 => b"V_FFV1",
         }
     }
 
@@ -93,6 +106,8 @@ impl Encoder {
             Vvenc => b"VVC/H.266",
             X265 => b"HEVC/H.265",
             X264 => b"AVC/H.264",
+            Dsv2 => b"Digital Subband Video 2",
+            Ffv1 => b"FFV1",
         }
     }
 
@@ -119,6 +134,11 @@ impl Encoder {
             X264 => concat!("x264 v", env!("XAV_V_X264")).to_owned(),
             #[cfg(not(feature = "x264"))]
             X264 => assume_unreachable(),
+            #[cfg(feature = "dsv2")]
+            Dsv2 => concat!("DSV2 v", env!("XAV_V_DSV2")).to_owned(),
+            #[cfg(not(feature = "dsv2"))]
+            Dsv2 => assume_unreachable(),
+            Ffv1 => concat!("xav v", env!("XAV_V_XAV"), " FFV1 v3.4").to_owned(),
         }
     }
 
@@ -126,7 +146,12 @@ impl Encoder {
     // av2 crf is qindex (av1 crf x4 ~ qindex)
     #[cfg(feature = "vship")]
     #[cfg_attr(
-        not(any(feature = "avm", feature = "svtav2", feature = "vvenc")),
+        not(any(
+            feature = "avm",
+            feature = "svtav2",
+            feature = "vvenc",
+            feature = "dsv2"
+        )),
         expect(clippy::unused_self, reason = "svt-av1 & x26* share one grid")
     )]
     pub const fn tq_grid(self) -> (f32, [f32; 2], f32) {
@@ -138,10 +163,14 @@ impl Encoder {
         if matches!(self, Vvenc) {
             return (1.0, [8.0, 48.0], VVENC_MAX_QP as f32);
         }
+        #[cfg(feature = "dsv2")]
+        if matches!(self, Dsv2) {
+            return (0.25, [8.0, 48.0], DSV2_CRF_MAX);
+        }
         (0.25, [8.0, 48.0], f32::INFINITY)
     }
 
-    // svt/avm read it raw
+    // rest read raw
     pub const fn lib_params(self) -> bool {
         matches!(self, Vvenc | X264 | X265)
     }
@@ -206,7 +235,7 @@ pub const SVT_CONF_SIZE: usize = size_of::<EbSvtAv1EncConfiguration>();
 
 const _: [(); 0] = [(); SVT_CONF_SIZE % size_of::<u64>()];
 
-// svt/avm read bytes, rest index own
+// x26x/vvenc index own, rest read bytes
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub union Tmpl {

@@ -348,28 +348,34 @@ function select_encoders {
 }
 
 $ARTIFACT = @{
-    'dav1d'            = 'install/lib/libdav1d.a'
-    'FFmpeg'           = 'install/lib/avcodec.lib'
-    'opus'             = 'install/lib/opus.lib'
-    'SVT-AV1'          = 'Bin/Release/SvtAv1Enc.lib'
-    'SVT-AV2'          = 'Bin/Release/svtav2.lib'
-    'dav2d'            = 'install/lib/libdav2d.a'
-    'vulkan'           = 'install/lib/pkgconfig/vulkan.pc'
-    'nv-codec-headers' = 'install/lib/pkgconfig/ffnvcodec.pc'
-    'cuda'             = 'bin/nvcc.exe'
-    'Vship'            = 'libvship.a'
-    'avm'              = 'build/libavm_full.a'
-    'vvenc'            = 'lib/release-static/vvenc.lib'
-    'vvdec'            = 'lib/release-static/vvdec.lib'
-    'x265_git'         = 'source/build-xav/x265.lib'
-    'x264'             = 'libx264.a'
+    'dav1d'                   = 'install/lib/libdav1d.a'
+    'FFmpeg'                  = 'install/lib/avcodec.lib'
+    'opus'                    = 'install/lib/opus.lib'
+    'SVT-AV1'                 = 'Bin/Release/SvtAv1Enc.lib'
+    'SVT-AV2'                 = 'Bin/Release/svtav2.lib'
+    'dav2d'                   = 'install/lib/libdav2d.a'
+    'vulkan'                  = 'install/lib/pkgconfig/vulkan.pc'
+    'nv-codec-headers'        = 'install/lib/pkgconfig/ffnvcodec.pc'
+    'cuda'                    = 'bin/nvcc.exe'
+    'Vship'                   = 'libvship.a'
+    'avm'                     = 'build/libavm_full.a'
+    'vvenc'                   = 'lib/release-static/vvenc.lib'
+    'vvdec'                   = 'lib/release-static/vvdec.lib'
+    'x265_git'                = 'source/build-xav/x265.lib'
+    'x264'                    = 'libx264.a'
+    'Digital-Subband-Video-2' = 'lib/dsv2.lib'
 }
-$TREES = -split 'dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship cuda SVT-AV2 dav2d avm vvenc vvdec x265_git x264'
-$ENC_OF = @{ 'SVT-AV1' = 'svt-av1'; 'SVT-AV2' = 'svt-av2'; 'x264' = 'x264'; 'x265_git' = 'x265'; 'vvenc' = 'vvenc' }
+$TREES = -split ('dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship cuda SVT-AV2 dav2d avm vvenc vvdec x265_git x264 ' +
+    'Digital-Subband-Video-2')
+$ENC_OF = @{
+    'SVT-AV1' = 'svt-av1'; 'SVT-AV2' = 'svt-av2'; 'x264' = 'x264'; 'x265_git' = 'x265'; 'vvenc' = 'vvenc'
+    'Digital-Subband-Video-2' = 'dsv2'
+}
 $FFI_OF = @{
     'SVT-AV1' = 'svt svt_av1_enc_'; 'SVT-AV2' = 'svt2 svt_av2_enc_'; 'x264' = 'x264 x264_'; 'x265_git' = 'x265 x265_'
     'vvenc' = 'vvenc vvenc_'; 'opus' = 'opus opus_'; 'dav1d' = 'dav1d dav1d_'; 'dav2d' = 'dav2d dav2d_'
-    'vvdec' = 'vvdec vvdec_'; 'FFmpeg' = 'annexb,source,lavf (av|avcodec|avformat|swr)_'
+    'vvdec' = 'vvdec vvdec_'; 'Digital-Subband-Video-2' = 'dsv2 dsv_'
+    'FFmpeg' = 'annexb,source,lavf (av|avcodec|avformat|swr)_'
 }
 # tq decoder -> encoder; trained only by encoder probes
 $PROBE_OF = @{ 'dav1d' = 'SVT-AV1'; 'dav2d' = 'SVT-AV2'; 'vvdec' = 'vvenc' }
@@ -378,6 +384,12 @@ $LIB_OUT = @{ 'dav1d' = 'build/src/libdav1d.a'; 'dav2d' = 'build/src/libdav2d.a'
 # training crf/qp if none in -p; tq moves to -f c-c, 1 probe/chunk
 $PGO_CRF = @{
     'svt-av1' = '--crf 25'; 'svt-av2' = '--crf 110'; 'x264' = '--crf 23'; 'x265' = '--crf 28'; 'vvenc' = '--qp 32'
+    'dsv2' = '--crf 15'
+}
+# peak in 1/10 raw 10bit frames, /frame & fixed; x26* lookahead holds whole chunk
+$PGO_MEM = @{
+    'SVT-AV1' = 29, 2200; 'SVT-AV2' = 32, 3000; 'x264' = 41, 180; 'x265_git' = 34, 260; 'vvenc' = 10, 760
+    'Digital-Subband-Video-2' = 10, 100
 }
 # value profile nodes/site = runtime cap (24), never short
 $VP_NODES = '-vp-counters-per-site=24'
@@ -404,6 +416,7 @@ function want($t) {
         { $_ -cin 'avm', 'vvenc', 'x264' } { return on $t }
         'vvdec' { return (tq) -and (on vvenc) }
         'x265_git' { return on x265 }
+        'Digital-Subband-Video-2' { return on dsv2 }
     }
     $true
 }
@@ -522,6 +535,7 @@ function clone_phase {
     if (want vvdec) { clone vvdec https://github.com/fraunhoferhhi/vvdec '--depth 1' }
     if (want x265_git) { clone x265_git https://bitbucket.org/multicoreware/x265_git '--depth 1' }
     if (want x264) { clone x264 https://code.videolan.org/videolan/x264.git '--depth 1' }
+    if (want Digital-Subband-Video-2) { clone Digital-Subband-Video-2 https://github.com/LMP88959/Digital-Subband-Video-2 '--depth 1' }
 
     while ($proc = wait_n) {
         if ($proc.ExitCode) {
@@ -885,6 +899,15 @@ function vvdec_lib($flag) {
     ninja -C build vvdec
 }
 
+function dsv2_lib($flag) {
+    $t = "${BUILD_DIR}/Digital-Subband-Video-2"
+    $null = New-Item -ItemType Directory -Force "${t}/lib", "${t}/obj"
+    cd "${t}/obj"
+    & ${env:CC} (-split "${env:CFLAGS} ${flag}") -DDSV_MEMORY_STATS=0 -c `
+        (-split 'bmc bs dsv dsv_decoder dsv_encoder frame hme hzcc sbt util').ForEach{ "../src/${_}.c" }
+    & ${env:AR} rcs ../lib/dsv2.lib (Get-ChildItem -Name *.o)
+}
+
 function lib($tree, $flag) {
     switch -CaseSensitive ($tree) {
         'SVT-AV1' {
@@ -897,6 +920,7 @@ function lib($tree, $flag) {
         }
         'x264' { x264_lib $flag }
         'x265_git' { x265_lib $flag }
+        'Digital-Subband-Video-2' { dsv2_lib $flag }
         'vvenc' { vvenc_lib $flag }
         'vvdec' { vvdec_lib $flag }
         { $_ -cin 'dav1d', 'dav2d' } { dav_lib $tree $flag }
@@ -1244,10 +1268,22 @@ function pgo_bd {
     }
 }
 
+# memory of next encoder to end
+function pgo_next($jobs) {
+    $job = Wait-Job -Any -Id @($jobs.Keys)
+    if ($job.State -cne 'Completed' -or (Receive-Job $job)) { exit 1 }
+    $jobs[$job.Id]
+    $jobs.Remove($job.Id)
+}
+
 # 1 profile/pass for all runs; libs cut own functions
 function pgo_run($stage, $clips) {
     $pd = "${BUILD_DIR}/pgo"
     $env:LLVM_PROFILE_FILE = "${pd}/${stage}-%p.profraw"
+    $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB - 1GB
+    $w, $h = $pgo_res -split 'x'
+    $used = 0
+    $jobs = @{}
     foreach ($t in $pgo_runs) {
         if ($t -ceq 'FFmpeg') {
             foreach ($v in 'a.mp4', 'a.mkv') {
@@ -1271,11 +1307,24 @@ function pgo_run($stage, $clips) {
         if (" ${par} " -cmatch "^(.*) ${k} ([^ ]+)( .*)$") { $par = $Matches[1] + $Matches[3]; $q = $Matches[2] }
         $tqa = @()
         if (tq) { $tqa = '-t', '78-82', '-f', "${q}-${q}" } else { $par += " ${k} ${q}" }
-        for ($i = 0; $i -lt $clips.Count; $i++) {
-            & $XAV_BIN -e $e -p $par @tqa -s "${pd}/scd.txt" $clips[$i] `
-                "${pd}/${e}-${stage}-${i}.mkv" > $null
+        $null = New-Item -ItemType Directory -Force "${pd}/${e}-${stage}"
+        $runs = @(for ($i = 0; $i -lt $clips.Count; $i++) {
+            , (@('-e', $e, '-p', $par) + $tqa + @('-s', "${pd}/scd.txt", $clips[$i], "${pd}/${e}-${stage}/${i}.mkv"))
+        })
+        # side by side while free memory lasts
+        $need = ($PGO_MEM[$t][0] * $pgo_frames + $PGO_MEM[$t][1]) * 3 * [double]$w * $h / 10
+        while ($jobs.Count -and $used + $need -gt $free) { $used -= pgo_next $jobs }
+        $job = Start-ThreadJob -ThrottleLimit 6 -ArgumentList $XAV_BIN, $runs {
+            param($bin, $runs)
+            foreach ($r in $runs) {
+                & $bin @r > $null
+                if ($LASTEXITCODE) { return $LASTEXITCODE }
+            }
         }
+        $jobs[$job.Id] = $need
+        $used += $need
     }
+    while ($jobs.Count) { $used -= pgo_next $jobs }
     $env:LLVM_PROFILE_FILE = $null
 }
 
@@ -1405,7 +1454,10 @@ extern "C" void intra_dip_mode_prune_close(void **context) { *context = nullptr;
     sedx 's|^    execute_process(COMMAND bash -c "${EXTRACT_DEPS_TO_BUILD}")$|&\n    execute_process(COMMAND sed -i "/add_definitions(.bigobj/d" ${CMAKE_BINARY_DIR}/gemmlowp/contrib/CMakeLists.txt)|' CMakeLists.txt
 
     # FLATBUFFERS_LOCALE_INDEPENDENT; posix strtof_l for a gnu-style driver; headers key on _MSC_VER
+    # tflite bounds are infinite, fast math makes checks random
     cm -B build `
+        "-DCMAKE_C_FLAGS=${env:CFLAGS} -fno-finite-math-only" `
+        "-DCMAKE_CXX_FLAGS=${env:CXXFLAGS} -fno-finite-math-only" `
         -DBUILD_SHARED_LIBS=OFF `
         -DENABLE_APPS=0 `
         -DENABLE_EXAMPLES=0 `
@@ -1712,6 +1764,17 @@ void xav_x264_setup( x264_param_t *param )\
     finish_lib x264 x264
 }
 
+function build_dsv2 {
+    if (!(enter Digital-Subband-Video-2 DSV2)) { return }
+
+    # asserts & logs out
+    sedx -e 's/^#if 1$/#if 0/' -e 's/if (level <= dsv_get_log_level())/if (0)/' src/dsv.h
+    # probe memory is ours
+    sedx '/dsv_buf_free(buffer);/d' src/dsv_decoder.c
+
+    finish_lib Digital-Subband-Video-2 DSV2
+}
+
 function build_vvdec {
     if (!(enter vvdec 'VVdeC')) { return }
 
@@ -1849,8 +1912,8 @@ function write_isa_header {
 #  xav_isa.h into given sources (abspath)
 function use_isa_header { sed -i "1i #include `"${BUILD_DIR}/xav_isa.h`"" @args }
 
-$ENCODER_NAMES = @('SVT-AV2', 'AVM', 'VVenC', 'x265', 'x264')
-$ENCODER_FEATS = @('svtav2', 'avm', 'vvenc', 'x265', 'x264')
+$ENCODER_NAMES = @('SVT-AV2', 'AVM', 'VVenC', 'x265', 'x264', 'DSV2', 'FFV1')
+$ENCODER_FEATS = @('svtav2', 'avm', 'vvenc', 'x265', 'x264', 'dsv2', 'ffv1')
 $ENC_ON = @{}
 foreach ($i in $ENCODER_FEATS) { $ENC_ON[$i] = 0 }
 
@@ -1870,7 +1933,7 @@ $pgo_clips = @()
 $pgo_audio = @()
 $pgo_params = @{
     'svt-av1' = '--preset 1'; 'svt-av2' = '--preset 2'; 'x264' = '--preset medium'; 'x265' = '--preset medium'
-    'vvenc' = '--preset medium'
+    'vvenc' = '--preset medium'; 'dsv2' = ''
 }
 
 function check_cpu {
@@ -1885,11 +1948,11 @@ function usage {
 Usage: build\build.ps1 [options]        none: interactive
 
   --tq on|off                 Target Quality Feature (on)
-  --encoders LIST             besides svt-av1, comma separated: svt-av2,avm,vvenc,x265,x264 or all (none)
+  --encoders LIST             besides svt-av1, comma separated: svt-av2,avm,vvenc,x265,x264,dsv2,ffv1 or all (none)
   --svt-av1-fork NAME         ${SVT_FORK_NAMES} ($($SVT_FORK_NAMES[$fork_idx]))
   --update-deps               re-clone the built trees & newest toolchain too (the update prompt's Y)
 
-  --pgo on|off                PGO of svt-av1, svt-av2, x264, x265, vvenc, opus & H.264 Decoder (${env:pgo})
+  --pgo on|off                PGO of svt-av1, svt-av2, x264, x265, vvenc, dsv2, opus & H.264 Decoder (${env:pgo})
                               tq: their probes' decoders too: dav1d, dav2d, vvdec & H.264/HEVC
   --cs-pgo on|off             context-sensitive 2nd PGO pass (slower to compile) (${env:cs_pgo})
   --pgo-content PATH          y4m/mkv/mp4 clip or a folder of them (sintel blu-ray)
@@ -1901,6 +1964,7 @@ Usage: build\build.ps1 [options]        none: interactive
   --pgo-params-x264 "..."     ($($pgo_params['x264']))
   --pgo-params-x265 "..."     ($($pgo_params['x265']))
   --pgo-params-vvenc "..."    ($($pgo_params['vvenc']))
+  --pgo-params-dsv2 "..."     ($($PGO_CRF['dsv2']))
 "@
 }
 
@@ -1932,7 +1996,7 @@ function opts {
                     $f = $e.Replace('-', '')
                     if ($e -ceq 'all') { $ENCODER_FEATS.ForEach{ $ENC_ON[$_] = 1 } }
                     elseif ($ENC_ON.ContainsKey($f)) { $ENC_ON[$f] = 1 }
-                    else { die "--encoders: ${e} is not svt-av2, avm, vvenc, x265, x264 or all" }
+                    else { die "--encoders: ${e} is not svt-av2, avm, vvenc, x265, x264, dsv2, ffv1 or all" }
                 }
             }
             'svt-av1-fork' {
@@ -2061,6 +2125,7 @@ function main {
     if (want vvdec) { bg build_vvdec }
     if (want x265_git) { bg build_x265 }
     if (want x264) { bg build_x264 }
+    if (want Digital-Subband-Video-2) { bg build_dsv2 }
 
     bg build_opus
     bg build_svtav1

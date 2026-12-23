@@ -449,6 +449,72 @@ fn check_dav2d_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         .ok_or_else(|| "dav2d public struct layout changed: update src/dav2d.rs".into())
 }
 
+#[cfg(feature = "dsv2")]
+const DSV2_LAYOUT: &str = r#"#include <stddef.h>
+#include "dsv_encoder.h"
+#include "dsv_decoder.h"
+#define AT(T,f,n) _Static_assert(offsetof(T,f)==n,"")
+_Static_assert(sizeof(DSV_ENCODER)==ENC_SIZE,"");
+AT(DSV_ENCODER,quality,0);
+AT(DSV_ENCODER,effort,4);
+AT(DSV_ENCODER,gop,8);
+AT(DSV_ENCODER,do_adaptive_obmc,12);
+AT(DSV_ENCODER,do_chroma_me,16);
+AT(DSV_ENCODER,do_scd,20);
+AT(DSV_ENCODER,do_temporal_aq,24);
+AT(DSV_ENCODER,do_psy,28);
+AT(DSV_ENCODER,do_dark_boost,32);
+AT(DSV_ENCODER,do_intra_filter,36);
+AT(DSV_ENCODER,do_inter_filter,40);
+AT(DSV_ENCODER,skip_block_thresh,44);
+AT(DSV_ENCODER,block_size_override_x,48);
+AT(DSV_ENCODER,block_size_override_y,52);
+AT(DSV_ENCODER,min_quality,84);
+AT(DSV_ENCODER,max_quality,88);
+AT(DSV_ENCODER,min_I_frame_quality,92);
+AT(DSV_ENCODER,max_I_frame_quality,96);
+AT(DSV_ENCODER,stable_refresh,112);
+AT(DSV_ENCODER,pyramid_levels,116);
+AT(DSV_ENCODER,vidmeta,OFF_META);
+_Static_assert(sizeof(DSV_META)==40,"");
+AT(DSV_META,subsamp,8);
+AT(DSV_META,aspect_num,20);
+AT(DSV_META,filter_strength,28);
+AT(DSV_META,reserved,32);
+AT(DSV_META,colorspace,36);
+_Static_assert(sizeof(DSV_BUF)==16,"");
+_Static_assert(sizeof(DSV_DECODER)==DEC_SIZE,"");
+AT(DSV_FRAME,planes,8);
+_Static_assert(sizeof(DSV_PLANE)==32,"");
+AT(DSV_PLANE,stride,16);
+_Static_assert(DSV_SUBSAMP_420==5,"");
+_Static_assert(DSV_PACKET_NEXT_OFFSET==10,"");
+"#;
+
+#[cfg(feature = "dsv2")]
+fn check_dsv2_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    println!("cargo:rerun-if-changed={dir}/src/dsv.h");
+    println!("cargo:rerun-if-changed={dir}/src/dsv_encoder.h");
+    println!("cargo:rerun-if-changed=src/dsv2.rs");
+    let mut src = DSV2_LAYOUT.to_owned();
+    for (k, key) in [
+        ("ENC_SIZE", "pub const DSV2_ENC_SIZE: usize ="),
+        ("OFF_META", "pub const DSV2_OFF_META: usize ="),
+        ("DEC_SIZE", "const DSV2_DEC_SIZE: usize ="),
+    ] {
+        let v = field("src/dsv2.rs", key).ok_or_else(|| format!("src/dsv2.rs: {k} not found"))?;
+        src = src.replace(k, v.trim_end_matches(';'));
+    }
+    Command::new("clang")
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(format!("-I{dir}/src"))
+        .arg(&src_file("dsv2_layout.c", &src)?)
+        .status()
+        .is_ok_and(|s| s.success())
+        .then_some(())
+        .ok_or_else(|| "dsv2 public struct layout changed: update src/dsv2.rs".into())
+}
+
 fn src_file(name: &str, src: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     let probe = format!("{}/{name}", env::var("OUT_DIR")?);
     fs::write(&probe, src)?;
@@ -575,6 +641,18 @@ fn stamp_versions(home: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
             &x264,
         );
         check_x264_layout(&x264)?;
+    }
+
+    #[cfg(feature = "dsv2")]
+    {
+        let dsv2 = format!("{src}/Digital-Subband-Video-2");
+        stamp(
+            "DSV2",
+            field(&format!("{dsv2}/src/dsv.h"), "#define DSV_VERSION_MINOR")
+                .map(|v| format!("2.{v}")),
+            &dsv2,
+        );
+        check_dsv2_layout(&dsv2)?;
     }
 
     #[cfg(feature = "vship")]
@@ -726,6 +804,13 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
             for k in ["mix", "loud"] {
                 b.file(format!("asm/{set}/norm/{k}.asm"));
+            }
+            #[cfg(feature = "dsv2")]
+            b.file(format!("asm/{set}/dsv2.asm"));
+            #[cfg(feature = "ffv1")]
+            {
+                b.file(format!("asm/{set}/ffv1.asm"));
+                b.file("asm/avx2/ffv1_count.asm");
             }
             for k in ["pchip", "fc_spline", "lerp", "bs"] {
                 b.file(format!("asm/avx2/interp/{k}.asm"));
@@ -956,6 +1041,18 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         println!("cargo:rerun-if-changed={x264_lib}");
         println!("cargo:rustc-link-search=native={x264_dir}");
         println!("cargo:rustc-link-lib=static=x264");
+    }
+
+    #[cfg(feature = "dsv2")]
+    {
+        let dsv2_dir = stage_dir("Digital-Subband-Video-2", &lib("dsv2"), "/lib");
+        let dsv2_lib = format!("{dsv2_dir}/{}", lib("dsv2"));
+        if !Path::new(&dsv2_lib).exists() {
+            return Err(format!("{dsv2_lib} not found").into());
+        }
+        println!("cargo:rerun-if-changed={dsv2_lib}");
+        println!("cargo:rustc-link-search=native={dsv2_dir}");
+        println!("cargo:rustc-link-lib=static=dsv2");
     }
 
     #[cfg(feature = "vship")]

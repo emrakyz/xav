@@ -5,10 +5,10 @@ use crate::{
     chunk::{MAX_CHNK_FRAMES, chnkify, load_scenes},
     dec::{Bufs, dec_chnks},
     enc::test_access::run_chunk,
-    source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf},
     path::{Path, PathBuf},
     pipeline::Pipeline,
     process::{Command, Stdio, ok_status},
+    source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf},
     thread::pspawn,
     worker::WorkPkg,
 };

@@ -32,7 +32,7 @@ use crate::sync::OnceLock;
 use crate::thread::available_parallelism;
 use crate::{
     clk::Mono,
-    encoder::Encoder::SvtAv1,
+    encoder::Encoder::{Dsv2, Ffv1, SvtAv1},
     error::Xerr::Help,
     fs::{
         create_dir_all, read_to_string as read_to_str, remove_dir_all as rm_dir_all,
@@ -72,10 +72,13 @@ mod dav1d;
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 mod dav2d;
 mod dec;
+#[cfg(feature = "dsv2")]
+mod dsv2;
 mod enc;
 mod encoder;
 mod error;
-mod source;
+#[cfg(feature = "ffv1")]
+mod ffv1;
 #[cfg(all(target_os = "linux", not(test)))]
 mod fmath;
 mod fs;
@@ -109,6 +112,7 @@ mod process;
 mod progs;
 mod scal;
 mod scd;
+mod source;
 mod svt;
 #[cfg(feature = "svtav2")]
 mod svt2;
@@ -157,9 +161,9 @@ use enc::TQCtx;
 use enc::enc_all;
 use encoder::Encoder;
 use error::{IN_ALT_SCREEN, Xerr, eprint, exit, fatal, reraise, signals, winch_hook};
-use source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf, vid_bytes};
 use paramerr::val;
 use scd::fd_scenes;
+use source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf, vid_bytes};
 #[cfg(feature = "vship")]
 use vship::{Disp, load_disp};
 #[cfg(target_os = "linux")]
@@ -234,6 +238,8 @@ const VW: usize = {
     let w = wmax(w, env!("XAV_V_X265").len());
     #[cfg(feature = "x264")]
     let w = wmax(w, env!("XAV_V_X264").len());
+    #[cfg(feature = "dsv2")]
+    let w = wmax(w, env!("XAV_V_DSV2").len());
     #[cfg(all(feature = "vvenc", feature = "vship"))]
     let w = wmax(w, env!("XAV_V_VVDEC").len());
     #[cfg(feature = "vship")]
@@ -254,6 +260,10 @@ const ENC_NAMES: &[&str] = &[
     "x265",
     #[cfg(feature = "x264")]
     "x264",
+    #[cfg(feature = "dsv2")]
+    "dsv2",
+    #[cfg(feature = "ffv1")]
+    "ffv1",
 ];
 
 fn enc_list() -> String {
@@ -310,6 +320,8 @@ fn print_help() {
     println!("{C}X265:        {G}{:<VW$}  {B}{}{N}", env!("XAV_V_X265"), env!("XAV_D_X265"));
     #[cfg(feature = "x264")]
     println!("{C}X264:        {G}{:<VW$}  {B}{}{N}", env!("XAV_V_X264"), env!("XAV_D_X264"));
+    #[cfg(feature = "dsv2")]
+    println!("{C}DSV2:        {G}{:<VW$}  {B}{}{N}", env!("XAV_V_DSV2"), env!("XAV_D_DSV2"));
     #[cfg(feature = "vship")]
     {
         println!("{C}VSHIP:       {G}{:<VW$}  {B}{}{N}", env!("XAV_V_VSHIP"), env!("XAV_D_VSHIP"));
@@ -541,6 +553,10 @@ fn parse_args_loop(args: &[String]) -> Result<Args, Xerr> {
         i += 1;
     }
 
+    #[cfg(all(feature = "vship", feature = "ffv1"))]
+    if tq.is_some() && encoder == Ffv1 {
+        return Err("-t/--tq: ffv1 is lossless".into());
+    }
     #[cfg(feature = "vship")]
     let tq = match tq {
         Some(t) => {
@@ -858,6 +874,10 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
     let pipe_start = 0usize;
 
     let (mut inf, crop, pipe_reader) = init_pipe_crop(inf, crop, pipe_start);
+    #[cfg(feature = "ffv1")]
+    if args.encoder == Ffv1 && pipe_reader.is_some() {
+        return Err("ffv1 reads its input twice, pipe can not".into());
+    }
 
     if args.hwdec {
         let mut dec = VidDecoder::new_hw(&args.inp, 1)?;
@@ -870,7 +890,12 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
     } else {
         crop
     };
-    args.dec_strat = Some(get_dec_strat(&inf, crop, args.hwdec, tq));
+    #[cfg(feature = "dsv2")]
+    if args.encoder == Dsv2 && (inf.width - crop.1 * 2) * (inf.height - crop.0 * 2) >= 1 << 24 {
+        return Err("dsv2 codes less than 4096x4096 pixels".into());
+    }
+    let planar = tq || matches!(args.encoder, Dsv2 | Ffv1);
+    args.dec_strat = Some(get_dec_strat(&inf, crop, args.hwdec, planar));
 
     let prior_secs = done.map_or(0, |(_, secs)| secs);
     init_elapsed(prior_secs);
@@ -884,7 +909,7 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
         Vec::new()
     };
 
-    merge_out(
+    let out_sz = merge_out(
         &args,
         &work_dir.join("encode"),
         &inf,
@@ -897,15 +922,25 @@ fn main_with_args<const S: bool>(args: &Args) -> Result<(), Xerr> {
         _ = rm_file(&t.1);
     }
 
-    print_sum(&args, &inf, &chnks, crop, enc_time);
+    print_sum(&args, &inf, &chnks, crop, enc_time, out_sz);
     rm_dir_all(&work_dir)?;
     Ok(())
 }
 
-fn print_sum(args: &Args, inf: &VidInf, chnks: &[Chunk], crop: (u32, u32), enc_time: Durat) {
+fn print_sum(
+    args: &Args,
+    inf: &VidInf,
+    chnks: &[Chunk],
+    crop: (u32, u32),
+    enc_time: Durat,
+    out_sz: u64,
+) {
     let tot_frames: usize = chnks.iter().map(|c| c.end - c.start).sum();
-    let inp_sz = vid_bytes(&args.inp, args.ranges.as_deref(), tot_frames);
-    let out_sz = vid_bytes(&args.out, None, tot_frames);
+    let inp_sz = if inf.raw == 0 {
+        vid_bytes(&args.inp, args.ranges.as_deref(), tot_frames)
+    } else {
+        (tot_frames * inf.raw) as u64
+    };
 
     print!("\x1b[?25h\x1b[?1049l");
     _ = stdout().flush();

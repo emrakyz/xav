@@ -11,14 +11,6 @@ use crate::{
     Xerr,
     dec::{CropCalc, Geom},
     error::{Xerr::Msg, fatal},
-    source::DecStrat::{
-        B8Crop, B8CropFast, B8Fast, B8Stride, B10Crop, B10CropFast, B10CropFastRem, B10CropRem,
-        B10Fast, B10FastRem, B10Raw, B10RawCrop, B10RawCropFast, B10RawStride, B10StrideRem,
-        HwNv12, HwNv12Crop, HwNv12CropTo10, HwNv12Rem, HwNv12Stride, HwNv12To10, HwNv12To10Stride,
-        HwP010CropPack, HwP010CropPackPkRem, HwP010Pack, HwP010PackPkRem, HwP010PackRem,
-        HwP010PackRemPkRem, HwP010PackRemPkRemStride, HwP010Raw, HwP010RawCrop, HwP010RawRem,
-        HwP010RawRemStride,
-    },
     lang::to_bcp47,
     mkv::read::track_langs,
     pack::{
@@ -30,6 +22,14 @@ use crate::{
     pipeline::Pipeline,
     platform::Mmap,
     progs::ProgsBar,
+    source::DecStrat::{
+        B8Crop, B8CropFast, B8Fast, B8Stride, B10Crop, B10CropFast, B10CropFastRem, B10CropRem,
+        B10Fast, B10FastRem, B10Raw, B10RawCrop, B10RawCropFast, B10RawStride, B10StrideRem,
+        HwNv12, HwNv12Crop, HwNv12CropTo10, HwNv12Rem, HwNv12Stride, HwNv12To10, HwNv12To10Stride,
+        HwP010CropPack, HwP010CropPackPkRem, HwP010Pack, HwP010PackPkRem, HwP010PackRem,
+        HwP010PackRemPkRem, HwP010PackRemPkRemStride, HwP010Raw, HwP010RawCrop, HwP010RawRem,
+        HwP010RawRemStride,
+    },
     sync::Mutex,
     thread::available_parallelism,
     util::{C, G, N, P, R, W, Y, assume_unreachable},
@@ -49,6 +49,7 @@ const AV_PIX_FMT_YUV420P10LE: c_int = 62;
 const AV_HWDEVICE_TYPE_HW: c_int = 11;
 #[cfg(feature = "cuda")]
 const AV_HWDEVICE_TYPE_HW: c_int = 2;
+const AV_CODEC_ID_RAWVIDEO: c_int = 13;
 #[cfg(any(feature = "cuda", all(feature = "x264", feature = "vship")))]
 pub const AV_CODEC_ID_H264: c_int = 27;
 #[cfg(feature = "cuda")]
@@ -488,6 +489,8 @@ pub struct VidInf {
     pub content_light_level: Option<(u16, u16)>,
     pub y_linesz: usize,
     pub uv_linesz: usize,
+    // bytes/frame if input is raw, else 0
+    pub raw: usize,
 }
 
 #[repr(C)]
@@ -1078,6 +1081,11 @@ pub fn get_vidinf(path: &Path) -> Result<VidInf, Xerr> {
         });
 
         let fmeta = dec_first_frame(fmt_ctx, dec, par, idx);
+        let raw = if par.codec_id == AV_CODEC_ID_RAWVIDEO {
+            ((width * height * 3 / 2) as usize) << u32::from(fmeta.is_10b)
+        } else {
+            0
+        };
         avformat_close_input(addr_of_mut!(fmt_ctx));
 
         Ok(VidInf {
@@ -1099,6 +1107,7 @@ pub fn get_vidinf(path: &Path) -> Result<VidInf, Xerr> {
             content_light_level: fmeta.content_light_level,
             y_linesz: fmeta.y_linesz,
             uv_linesz: fmeta.uv_linesz,
+            raw,
         })
     }
 }

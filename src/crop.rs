@@ -1,7 +1,7 @@
 use crate::{
     error::Xerr,
-    source::{VidDecoder, VidInf},
     path::Path,
+    source::{VidDecoder, VidInf},
 };
 
 unsafe extern "C" {

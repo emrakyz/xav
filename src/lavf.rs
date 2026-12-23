@@ -8,6 +8,7 @@ use core::{
 
 use crate::{
     error::Xerr,
+    path::Path,
     source::{
         AVFormatContext, AVPacket, AVSEEK_FLAG_BACKWARD, VidFrame, av_find_best_stream,
         av_frame_alloc, av_frame_free, av_packet_alloc, av_packet_free, av_packet_unref,
@@ -15,7 +16,6 @@ use crate::{
         avcodec_free_context, avcodec_open2, avcodec_parameters_to_context, avcodec_receive_frame,
         avcodec_send_packet, avformat_close_input, avformat_open_input, probe_streams,
     },
-    path::Path,
 };
 
 const AVMEDIA_TYPE_AUDIO: c_int = 1;
