@@ -273,6 +273,7 @@ on() { ((ENC_ON[${1}])); }
 tq() { ((mode_choice == 1)); }
 built() { [[ -f "${BUILD_DIR}/${1}/${ARTIFACT[${1}]}" ]]; }
 trained() {
+    [[ "${1}" != Digital-Subband-Video-2 ]] || return # block dsv2 pgo for now
     [[ "${pgo}" == on && -v FFI_OF[${1}] ]] || return
     [[ ! -v PROBE_OF[${1}] ]] || { tq && want "${PROBE_OF[${1}]}"; }
 }

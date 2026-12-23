@@ -398,6 +398,7 @@ function on($f) { [bool]$ENC_ON[$f] }
 function tq { $mode_choice -eq 1 }
 function built($t) { Test-Path -PathType Leaf "${BUILD_DIR}/${t}/$($ARTIFACT[$t])" }
 function trained($t) {
+    if ($t -ceq 'Digital-Subband-Video-2') { return $false } # block dsv2 pgo for now
     $env:pgo -ceq 'on' -and $FFI_OF.ContainsKey($t) -and
         (!$PROBE_OF.ContainsKey($t) -or ((tq) -and (want $PROBE_OF[$t])))
 }
