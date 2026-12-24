@@ -270,7 +270,11 @@ pub fn merge_out(
     let cvvdp = args.tq.map(|t| t.txt).zip(dtag.as_deref());
     #[cfg(not(feature = "vship"))]
     let cvvdp: Option<(&str, &str)> = None;
-    let want_extras = args.ranges.is_none();
+    let splice = args.ranges.as_ref().map(|r| {
+        let r: Vec<String> = r.iter().map(|&(s, e)| format!("{s}-{e}")).collect();
+        format!("{} {}", r.join(","), inf.frames)
+    });
+    let want_extras = splice.is_none();
     let src = args.inp.as_path();
     let copy_audio = au.is_empty() && want_extras;
     let (chapters, audio, subs) = if want_extras {
@@ -305,6 +309,7 @@ pub fn merge_out(
             subs,
             chapters,
             cvvdp,
+            splice: splice.as_deref(),
             vary,
         },
     )

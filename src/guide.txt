@@ -257,6 +257,7 @@
           {P}· {W}Per-frame, per-level {C}CRC32 {W}(corrupted frame detection)
           {P}· {W}Self-identifying metadata: XAV + muxer/encoder lib version, params, date, etc
           {P}· {W}CVVDP TQ encodes: Target range & derived display model as tags
+          {P}· {W}Trimmed/spliced encodes: Ranges & frame count of source as tag
   {P} {W}Audio/subs muxed with language/title tags & default/forced flags
   {P} {W}Colorimetry at container level too; not just bitstream
   {P} {C}SAR/DAR {W}written: Anamorphic content displays correctly without re-deriving from pixels
@@ -521,6 +522,7 @@
   {P} {W}Endpoints inclusive: {B}3000-39999 {W}keeps frames {B}3000 {W}and {B}39999 {W}(internally end+1 = exclusive cut)
   {P} {W}Last segment's end can be empty (= input's last frame): {B}0- {W}or {B}100-299,1200-
   {P} {W}Compatible with zoning, piping, TQ, resume
+  {P} {W}mkv keeps it in {B}xav_splice {W}tag (ranges, frame count of source); {B}`xt -c` {W}pairs right frames by it
 
 {R}╭━  {R}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{R}━━━━━━━━━━━━━━━━━╮
 {R}┃ {R}IMPORTANT: {W}Ranges must be ascending & non-overlapping; not sorted/deduplicated, else {R}FAIL                                {R}┃
@@ -765,7 +767,7 @@
       {C} {W}Reduced numerator not dividing cropped width
       {C} {W}Output below {B}256x144
       {C} {W}Colors other than BT.709 (SDR) or BT.2020NCL (PQ)
-  {P} {W}All sane ratios supported; {B}`xav_tools` {W}lists every downscale factor & more
+  {P} {W}All sane ratios supported; {B}`xt` {W}lists every downscale factor & more
 
 {P}    ╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{P}━━━━━━━━━━━━━━━━━━━━╮
 {P}    ┃ {Y}Examples:                                                                                                            {P}┃

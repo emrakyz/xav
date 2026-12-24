@@ -31,6 +31,8 @@ pub struct TrackStatistics<'a> {
     pub encoder: &'a str,
     pub settings: &'a str,
     pub cvvdp: Option<(&'a str, &'a str)>,
+    // ranges of the source, its frames
+    pub splice: Option<&'a str>,
 }
 
 const fn dec_len(v: u64) -> usize {
@@ -143,6 +145,9 @@ const fn tag_body_size(s: &TrackStatistics<'_>) -> usize {
     if let Some((target, disp)) = s.cvvdp {
         n += entry_size("CVVDP_TARGET", target.len()) + entry_size("CVVDP_DISPLAY", disp.len());
     }
+    if let Some(v) = s.splice {
+        n += entry_size("xav_splice", v.len());
+    }
     n += entry_size("BPS", dec_len(s.bps));
     n += entry_size("DURATION", duration_len(s.duration_ns));
     n += entry_size("NUMBER_OF_FRAMES", dec_len(s.n_frames));
@@ -175,6 +180,9 @@ fn write_tag(out: &mut [u8], s: &TrackStatistics<'_>) -> usize {
                 target.as_bytes(),
             );
             n += write_str(out.get_unchecked_mut(n..), "CVVDP_DISPLAY", disp.as_bytes());
+        }
+        if let Some(v) = s.splice {
+            n += write_str(out.get_unchecked_mut(n..), "xav_splice", v.as_bytes());
         }
         n += write_num(out.get_unchecked_mut(n..), "BPS", s.bps);
         n += write_dur(out.get_unchecked_mut(n..), "DURATION", s.duration_ns);

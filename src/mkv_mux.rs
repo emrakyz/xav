@@ -167,6 +167,7 @@ pub struct Aux<'a> {
     pub subs: Vec<Stream>,
     pub chapters: Vec<Chapter>,
     pub cvvdp: Option<(&'a str, &'a str)>,
+    pub splice: Option<&'a str>,
     pub vary: bool, // parameter sets may differ between chunks (tq/zones)
 }
 
@@ -185,6 +186,7 @@ pub fn mux_mkv(
         subs,
         chapters,
         cvvdp,
+        splice,
         vary,
     } = aux;
     let is_nal = matches!(encoder, X264 | X265 | Vvenc);
@@ -328,6 +330,7 @@ pub fn mux_mkv(
         encoder: &enc_name,
         settings: &v_settings,
         cvvdp,
+        splice,
     });
     for a in &ainfos {
         stats.push(TrackStatistics {
@@ -340,6 +343,7 @@ pub fn mux_mkv(
             encoder: &a.encoder,
             settings: &a.settings,
             cvvdp: None,
+            splice: None,
         });
     }
     for s in &sinfos {
@@ -353,6 +357,7 @@ pub fn mux_mkv(
             encoder: "",
             settings: "",
             cvvdp: None,
+            splice: None,
         });
     }
     let tags_len = tags_size(&stats);
