@@ -13,6 +13,7 @@ export LC_ALL=C.UTF-8
 exec 3>&1
 
 has_nvidia() { grep -qx 0x10de /sys/bus/pci/devices/*/vendor 2> /dev/null; }
+main_gpu() { awk 'FILENAME !~ "/0000:00:" { d = $0; exit } { i = $0 } END { print d ? d : i }' /sys/bus/pci/devices/*/drm/../vendor 2> /dev/null; }
 
 install_deps() {
     ((UID != 0)) && { for i in sudo doas; do command -v "${i}" > /dev/null 2>&1 && priv="${i}"; done; }
@@ -1941,6 +1942,7 @@ main() {
 
     base_features="--no-default-features"
     [[ "${HW}" == cuda ]] && base_features+=" --features cuda"
+    [[ "${HW}" == vulkan && "$(main_gpu)" == 0x8086 ]] && base_features+=" --features intel"
     cargo_features=""
     tq && cargo_features=" --features vship"
 

@@ -163,6 +163,8 @@ use encoder::Encoder;
 use error::{IN_ALT_SCREEN, Xerr, eprint, exit, fatal, reraise, signals, winch_hook};
 use paramerr::val;
 use scd::fd_scenes;
+#[cfg(all(feature = "intel", target_os = "linux"))]
+use source::anv_dec;
 use source::{DecStrat, VidDecoder, VidInf, get_dec_strat, get_vidinf, vid_bytes};
 #[cfg(feature = "vship")]
 use vship::{Disp, load_disp};
@@ -522,7 +524,11 @@ fn parse_args_loop(args: &[String]) -> Result<Args, Xerr> {
             "-d" | "--display" => arg!(opt args, i, cvvdp_conf),
             #[cfg(feature = "vship")]
             "-P" | "--alt-param" => arg!(opt args, i, alt_param),
-            "--hwdec" => hwdec = true,
+            "--hwdec" => {
+                #[cfg(all(feature = "intel", target_os = "linux"))]
+                anv_dec();
+                hwdec = true;
+            }
             "--sc-only" => sc_only = true,
             "-h" | "--help" => {
                 print_help();

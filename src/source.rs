@@ -45,10 +45,13 @@ const AV_FRAME_DATA_CONTENT_LIGHT_LEVEL: c_int = 14;
 const AV_PIX_FMT_YUV420P: c_int = 0;
 const AV_PIX_FMT_YUVJ420P: c_int = 12;
 const AV_PIX_FMT_YUV420P10LE: c_int = 62;
-#[cfg(not(feature = "cuda"))]
-const AV_HWDEVICE_TYPE_HW: c_int = 11;
-#[cfg(feature = "cuda")]
-const AV_HWDEVICE_TYPE_HW: c_int = 2;
+const AV_HWDEVICE_TYPE_HW: c_int = if cfg!(feature = "cuda") {
+    2
+} else if cfg!(all(feature = "intel", windows)) {
+    7
+} else {
+    11
+};
 const AV_CODEC_ID_RAWVIDEO: c_int = 13;
 #[cfg(any(feature = "cuda", all(feature = "x264", feature = "vship")))]
 pub const AV_CODEC_ID_H264: c_int = 27;
@@ -358,6 +361,8 @@ unsafe extern "C" {
         prev: *const AVDictEntry,
         flags: c_int,
     ) -> *const AVDictEntry;
+    #[cfg(all(feature = "intel", target_os = "linux"))]
+    fn putenv(s: *const c_char) -> c_int;
     fn av_hwdevice_ctx_create(
         device_ctx: *mut *mut c_void,
         type_: c_int,
@@ -1036,6 +1041,14 @@ pub fn merge_ranges<I: IntoIterator<Item = (i64, i64)>>(rs: I) -> Vec<(i64, i64)
 }
 
 #[inline(always)]
+#[cfg(all(feature = "intel", target_os = "linux"))]
+pub fn anv_dec() {
+    unsafe {
+        putenv(c"ANV_DEBUG=video-decode".as_ptr());
+        putenv(c"ANV_VIDEO_DECODE=1".as_ptr());
+    }
+}
+
 pub fn ff_quiet() {
     unsafe {
         av_log_set_level(AV_LOG_ERROR);

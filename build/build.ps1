@@ -19,6 +19,11 @@ $PSNativeCommandUseErrorActionPreference = $true
 Set-StrictMode -Version Latest
 
 function has_nvidia { [bool](Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -like 'PCI\VEN_10DE*') }
+function main_gpu {
+    Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -like 'PCI\*' | Sort-Object {
+        ((Get-PnpDeviceProperty -InstanceId $_.PNPDeviceID -KeyName DEVPKEY_Device_BusNumber).Data - 1) -band 0xFFFF
+    } | Select-Object -First 1 -ExpandProperty PNPDeviceID
+}
 
 # self-contained; nothing installed, registered or taken from the machine
 # name = url ({0}: version; newest that has file), folder of exes, zip entries to take, [version when nothing lists it]
@@ -271,7 +276,7 @@ function wait_n {
 }
 
 function detect_deps {
-    $env:HW = if (has_nvidia) { 'cuda' } else { 'vulkan' }
+    $env:HW = if (has_nvidia) { 'cuda' } elseif ((main_gpu) -like 'PCI\VEN_8086*') { 'd3d11va' } else { 'vulkan' }
 }
 
 function ensure_rustup_nightly {
@@ -411,7 +416,7 @@ function run_of($t) { if ($PROBE_OF.ContainsKey($t)) { $PROBE_OF[$t] } else { $t
 function want($t) {
     switch -CaseSensitive ($t) {
         'nv-codec-headers' { return ${env:HW} -eq 'cuda' }
-        'vulkan' { return (tq) -or ${env:HW} -eq 'vulkan' }
+        'vulkan' { return (tq) -or ${env:HW} -ne 'cuda' }
         'Vship' { return tq }
         'SVT-AV2' { return on svtav2 }
         'dav2d' { return (tq) -and ((on svtav2) -or (on avm)) }
@@ -644,6 +649,10 @@ function build_ffmpeg {
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
 #endif\
 ' libavutil/hwcontext_vulkan.c
+    sedx 's/^            choice = select->index;$/&\
+            for (int i = num; i--;)\
+                if (prop[i].properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)\
+                    choice = i;/' libavutil/hwcontext_vulkan.c
 
     # cuvid needs to use bypass 2 for lossless x264 (nvidia driver bug)
     sedx '/^    int progressive_sequence;$/a\
@@ -693,6 +702,9 @@ __attribute__((always_inline)) int av_get_cpu_flags(void)\
         $env:PKG_CONFIG_PATH += ";${BUILD_DIR}/nv-codec-headers/install/lib/pkgconfig"
         $hw_args = (-split '--enable-ffnvcodec --enable-nvdec --enable-cuvid') +
             (-split 'h264 hevc av1 vp9 vc1').ForEach{ "--enable-decoder=${_}_cuvid" }
+    } elseif (${env:HW} -eq 'd3d11va') {
+        $hw_args = @('--enable-d3d11va') +
+            (-split 'h264 hevc av1 vp9').ForEach{ "--enable-hwaccel=${_}_d3d11va", "--enable-hwaccel=${_}_d3d11va2" }
     } else {
         $env:PKG_CONFIG_PATH += ";${BUILD_DIR}/vulkan/install/lib/pkgconfig"
         $hw_cflags = " -I${BUILD_DIR}/vulkan/install/include"
@@ -2054,6 +2066,7 @@ function main {
 
     $base_features = @('--no-default-features')
     if (${env:HW} -eq 'cuda') { $base_features += '--features', 'cuda' }
+    if (${env:HW} -eq 'd3d11va') { $base_features += '--features', 'intel' }
     $cargo_features = @()
     if (tq) { $cargo_features += '--features', 'vship' }
 
