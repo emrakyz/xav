@@ -807,7 +807,7 @@ fn build_asm() -> Result<(), Box<dyn Error + Send + Sync>> {
             for k in ["frame_u8", "frame_u16", "samp"] {
                 b.file(format!("asm/{set}/crop/{k}.asm"));
             }
-            for k in ["cost", "split", "deque", "refine", "step", "run", "feed"] {
+            for k in ["cost", "split", "cut", "refine", "run", "feed"] {
                 b.file(format!("asm/{set}/scd/{k}.asm"));
             }
             for k in ["atou", "atof", "atof2", "scan"] {
