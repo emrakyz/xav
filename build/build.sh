@@ -13,8 +13,6 @@ export LC_ALL=C.UTF-8
 exec 3>&1
 
 has_nvidia() { grep -qx 0x10de /sys/bus/pci/devices/*/vendor 2> /dev/null; }
-# cards before turing; id below 1E00
-old_nvidia() { grep -qE '^pci:v000010DEd0000(0[0-9A-F]|1[0-9A-D])[0-9A-F]{2}sv.*bc03' /sys/bus/pci/devices/*/modalias 2> /dev/null; }
 
 install_deps() {
     ((UID != 0)) && { for i in sudo doas; do command -v "${i}" > /dev/null 2>&1 && priv="${i}"; done; }
@@ -56,7 +54,6 @@ install_deps() {
 BUILD_DIR="${HOME}/.local/src"
 mkdir -p "${BUILD_DIR}"
 XAV_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")"
-export PATH="${BUILD_DIR}/cuda/bin:${PATH}"
 
 R='\e[1;91m' B='\e[1;94m' P='\e[1;95m' Y='\e[1;93m'
 N='\033[0m' C='\e[1;96m' G='\e[1;92m' W='\e[1;97m'
@@ -239,7 +236,6 @@ declare -A ARTIFACT=(
     [dav2d]="install/lib/libdav2d.a"
     [vulkan]="install/lib/pkgconfig/vulkan.pc"
     ["nv-codec-headers"]="install/lib/pkgconfig/ffnvcodec.pc"
-    [cuda]="bin/nvcc"
     [Vship]="libvship.a"
     [avm]="build/libavm_full.a"
     [vvenc]="lib/release-static/libvvenc.a"
@@ -248,7 +244,7 @@ declare -A ARTIFACT=(
     [x264]="libx264.a"
     ["Digital-Subband-Video-2"]="lib/libdsv2.a"
 )
-TREES=(dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship cuda SVT-AV2 dav2d avm vvenc vvdec x265_git x264
+TREES=(dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship SVT-AV2 dav2d avm vvenc vvdec x265_git x264
     Digital-Subband-Video-2)
 declare -A ENC_OF=(["SVT-AV1"]=svt-av1 ["SVT-AV2"]=svt-av2 [x264]=x264 [x265_git]=x265 [vvenc]=vvenc
     ["Digital-Subband-Video-2"]=dsv2)
@@ -256,6 +252,10 @@ declare -A FFI_OF=(["SVT-AV1"]="svt svt_av1_enc_" ["SVT-AV2"]="svt2 svt_av2_enc_
     [x265_git]="x265 x265_" [vvenc]="vvenc vvenc_" [opus]="opus opus_" [dav1d]="dav1d dav1d_" [dav2d]="dav2d dav2d_"
     [vvdec]="vvdec vvdec_" ["Digital-Subband-Video-2"]="dsv2 dsv_"
     [FFmpeg]="annexb,source,lavf (av|avcodec|avformat|swr)_")
+XT_API=(av_buffer_create av_channel_layout_channel_from_index av_channel_layout_describe av_channel_name
+    av_display_rotation_get av_frame_clone av_get_sample_fmt_name av_opt_set av_pix_fmt_desc_get
+    avcodec_descriptor_get avcodec_find_decoder avcodec_profile_name avformat_index_get_entries_count
+    avformat_index_get_entry ff_decode_frame_props ff_decode_get_packet dav2d_parse_sequence_header)
 # tq decoder -> encoder; trained only by encoder probes
 declare -A PROBE_OF=([dav1d]="SVT-AV1" [dav2d]="SVT-AV2" [vvdec]=vvenc)
 # lib archive if not artifact
@@ -282,9 +282,8 @@ in_pgo() { [[ " ${pgo_trees[*]} " == *" ${1} "* ]]; }
 want() {
     case "${1}" in
         nv-codec-headers) [[ "${HW}" == cuda ]] ;;
-        vulkan) [[ "${HW}" == vulkan ]] ;;
+        vulkan) tq || [[ "${HW}" == vulkan ]] ;;
         Vship) tq ;;
-        cuda) tq && [[ "${HW}" == cuda ]] ;;
         SVT-AV2) on svtav2 ;;
         dav2d) tq && { on svtav2 || on avm; } ;;
         avm | vvenc | x264) on "${1}" ;;
@@ -295,21 +294,18 @@ want() {
 }
 
 cleanup_existing() {
-    local dir art hw tag successful=() incomplete=()
+    local dir art tag successful=() incomplete=()
 
     for dir in "${TREES[@]}"; do
         want "${dir}" && [[ -d "${BUILD_DIR}/${dir}" ]] || continue
         art="${ARTIFACT[${dir}]}"
-        # tree of another svt fork or hw back; not requested
+        # tree of another svt fork, vship or hw back; not requested
         case "${dir}" in
             SVT-AV1)
                 [[ "$(git -C "${BUILD_DIR}/SVT-AV1" config remote.origin.url 2> /dev/null)" == "${svt_fork_url}" ]] || art=""
                 ;;
             FFmpeg) grep -qx "#define CONFIG_${HW^^} 1" "${BUILD_DIR}/FFmpeg/config.h" 2> /dev/null || art="" ;;
-            Vship)
-                [[ -f "${BUILD_DIR}/Vship/include/libvshipSpvShaders.hpp" ]] && hw=vulkan || hw=cuda
-                [[ "${hw}" == "${HW}" ]] || art=""
-                ;;
+            Vship) grep -q "Vship_SampleUINT10P = 2" "${BUILD_DIR}/Vship/src/VshipColor.h" 2> /dev/null || art="" ;;
         esac
         [[ -v FFI_OF[${dir}] ]] && {
             tag="$(tag_file "${dir}")"
@@ -357,30 +353,6 @@ clone() {
     ) &
 }
 
-fetch_cuda() {
-    local url="https://developer.download.nvidia.com/compute/cuda/redist" json parts redist i file
-
-    # cuda 13 dropped b4 turing; has nvvm and crt in nvcc
-    old_nvidia && json="redistrib_12.9.2.json" parts=(cuda_nvcc cuda_cudart cuda_cccl) || {
-        json="$(curl -fsSL "${url}/" | grep -o 'redistrib_[0-9.]*\.json' | sort -uV | tail -n 1)"
-        parts=(cuda_nvcc libnvvm cuda_crt cuda_cudart cccl)
-    }
-    redist="$(curl -fsSL "${url}/${json}")"
-    # moved into place whole (for incomplete DLs)
-    rm -rf "${BUILD_DIR}/cuda.part"
-    mkdir "${BUILD_DIR}/cuda.part"
-    for i in "${parts[@]}"; do
-        file="$(grep -o "\"${i}/linux-x86_64/[^\"]*" <<< "${redist}" | tr -d '"')"
-        curl -fsSL "${url}/${file}" | tar -xJ -C "${BUILD_DIR}/cuda.part" --strip-components=1 --no-same-owner
-    done
-    # cuda 12 and glibc 2.41+ clash; fix
-    old_nvidia && sed -i -E -e 's/( (rsqrt|sinpi|cospi)f?\((double|float) x\));$/\1 noexcept (true);/' \
-        -e 's/^(__func__\((double|float) (rsqrt|sinpi|cospi)f?\((const )?(double|float) a\))\)$/\1 noexcept (true))/' \
-        -e 's/^(#define __NV_ATTR_UNUSED_FOR_LAUNCH __attribute__\(\()unused/\1used/' \
-        "${BUILD_DIR}/cuda.part/include/crt/"{math_functions.h,math_functions.hpp,host_runtime.h}
-    mv "${BUILD_DIR}/cuda.part" "${BUILD_DIR}/cuda"
-}
-
 clone_phase() {
     loginf b "Cloning repositories in parallel"
 
@@ -394,8 +366,7 @@ clone_phase() {
         clone vulkan/Vulkan-Headers https://github.com/KhronosGroup/Vulkan-Headers.git "--depth 1"
         clone vulkan/Vulkan-Loader https://github.com/KhronosGroup/Vulkan-Loader.git "--depth 1"
     }
-    want Vship && clone Vship https://codeberg.org/Line-fr/Vship "--depth 1"
-    want cuda && [[ ! -d "${BUILD_DIR}/cuda" ]] && { fetch_cuda & }
+    want Vship && clone Vship https://gitlab.com/emrakyz/turbo-vship "--depth 1"
     want SVT-AV2 && clone SVT-AV2 https://github.com/AOMediaCodec/SVT-AV2
     want dav2d && clone dav2d https://code.videolan.org/videolan/dav2d.git
     want avm && clone avm https://github.com/AOMediaCodec/avm
@@ -532,9 +503,10 @@ build_nvheaders() {
 }
 
 build_vship() {
-    enter Vship "Vship (${HW})" || return 0
-    cp -f "${XAV_DIR}/build/vship.mk" xav.mk
-    make -f xav.mk "build${HW}"
+    # with cuda hwdec only vship needs it
+    build_vulkan
+    enter Vship || return 0
+    make
 
     finish "Vship built successfully"
 }
@@ -549,6 +521,22 @@ build_ffmpeg() {
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
 #endif\
 ' libavutil/hwcontext_vulkan.c
+
+	# cuvid needs to use bypass 2 for lossless x264 (nvidia driver bug)
+    sedx '/^    int progressive_sequence;$/a\
+    int bypass;' libavcodec/cuviddec.c
+    sedx '/^static int cuvid_decode_packet/,/^}/s/^        cupkt\.payload = avpkt->data;$/&\
+\
+        if ((avctx->profile \& 0xff) == AV_PROFILE_H264_HIGH_444_PREDICTIVE \&\& !ctx->bypass) {\
+            ctx->bypass = 1;\
+            for (int i = 0; i < FFMIN(avpkt->size, 1024); i++)\
+                if (!memcmp(avpkt->data + i, "x264 - core ", 12))\
+                    ctx->bypass += atoi(avpkt->data + i + 12) < 151;\
+        }/' libavcodec/cuviddec.c
+    sedx '/^static int CUDAAPI cuvid_handle_picture_decode/,/^}/s/^    if(picparams->intra_pic_flag)$/    if (ctx->bypass \&\& picparams->CodecSpecific.h264.qpprime_y_zero_transform_bypass_flag)\
+        picparams->CodecSpecific.h264.qpprime_y_zero_transform_bypass_flag = ctx->bypass;\
+\
+&/' libavcodec/cuviddec.c
 
     # static only, avcodec & avformat copies of avutil vulkan.c & file_open.c clash in own lto
     sedx '/^OBJS-.(CONFIG_VULKAN) .*+= vulkan\.o vulkan_video\.o$/s/ vulkan\.o / /' libavcodec/Makefile
@@ -815,6 +803,7 @@ lto_lib() {
     {
         grep -rhoE "\b(xav_)?${pre}[A-Za-z0-9_]+" "${src[@]}" "${XAV_DIR}/asm"
         if ((${#nat[@]})); then "${NM}" -u --format=just-symbols "${nat[@]}"; fi
+        printf '%s\n' "${XT_API[@]}"
     } | grep -v -e '^$' -e ':$' | sort -u > "${d}/api"
     llvm-link "${bc[@]}" -o "${d}/a.bc"
     opt -passes='internalize,lto<O3>' -internalize-public-api-file="${d}/api" -inline-threshold=1000 \
@@ -1964,7 +1953,7 @@ main() {
     done
     loginf g "Encoders: ${enc_list}"
 
-    loginf g "Hardware backend: ${HW}"
+    loginf g "Hwdec backend: ${HW}"
 
     if ((interactive)); then
         echo -e "\n${C}Select SVT-AV1 fork:${N}"

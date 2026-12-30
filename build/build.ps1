@@ -19,8 +19,6 @@ $PSNativeCommandUseErrorActionPreference = $true
 Set-StrictMode -Version Latest
 
 function has_nvidia { [bool](Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -like 'PCI\VEN_10DE*') }
-# cards b4 turing: device id below 1E00
-function old_nvidia { [bool](Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -match '^PCI\\VEN_10DE&DEV_(0|1[0-9A-D])') }
 
 # self-contained; nothing installed, registered or taken from the machine
 # name = url ({0}: version; newest that has file), folder of exes, zip entries to take, [version when nothing lists it]
@@ -117,7 +115,7 @@ function install_deps {
         }
     }
 
-    # msvc crt, stl & cl (nvcc host compiler), windows sdk; microsoft own archives, what its installer would unpack
+    # msvc crt & stl, windows sdk; microsoft own archives, what its installer would unpack
     stage msvc {
         curl -fsSL https://aka.ms/vs/18/stable/channel -o "${TMP}/xav_vs"
         $url = ((Get-Content -Raw "${TMP}/xav_vs" | ConvertFrom-Json -AsHashtable).channelItems | Where-Object id -EQ 'Microsoft.VisualStudio.Manifests.VisualStudio').payloads[0].url
@@ -161,7 +159,7 @@ if (!$job) { $env:XAV_PID = $PID }
 
 $env:RUSTUP_HOME = "${OPT}/rust/rustup".Replace('/', '\')
 $env:CARGO_HOME = "${OPT}/rust/cargo".Replace('/', '\')
-# clang, lld-link, cargo & cl take crt and sdk from here; VCINSTALLDIR set, no look for visualstudio
+# clang, lld-link & cargo take crt and sdk from here; VCINSTALLDIR set, no look for visualstudio
 $env:VCINSTALLDIR = $env:VCToolsInstallDir = "${OPT}/msvc/".Replace('/', '\')
 $env:INCLUDE = "${OPT}/msvc/include;${OPT}/winsdk/include/ucrt;${OPT}/winsdk/include/um;${OPT}/winsdk/include/shared;${OPT}/winsdk/include/winrt;${OPT}/winsdk/include/cppwinrt".Replace('/', '\')
 $env:LIB = "${OPT}/msvc/lib/x64;${OPT}/winsdk/lib/ucrt/x64;${OPT}/winsdk/lib/um/x64".Replace('/', '\')
@@ -179,7 +177,7 @@ if (!(Get-Command git -ErrorAction Ignore)) {
 function set_path {
     $git = (Resolve-Path "$(git --exec-path)/../../..").Path
     $env:PATH = (@("${git}/usr/bin", "${git}/cmd") + $TOOLS.Keys.ForEach{ "${OPT}/${_}/$($TOOLS[$_][1])" } +
-        "${OPT}/rust/rustup/toolchains/nightly-x86_64-pc-windows-msvc/bin", "${BUILD_DIR}/cuda/bin", "${env:SystemRoot}/System32", "${env:SystemRoot}",
+        "${OPT}/rust/rustup/toolchains/nightly-x86_64-pc-windows-msvc/bin", "${env:SystemRoot}/System32", "${env:SystemRoot}",
         "${env:SystemRoot}/System32/WindowsPowerShell/v1.0", (Split-Path (Get-Command pwsh).Source) -join ';').Replace('/', '\')
 }
 set_path
@@ -356,7 +354,6 @@ $ARTIFACT = @{
     'dav2d'                   = 'install/lib/libdav2d.a'
     'vulkan'                  = 'install/lib/pkgconfig/vulkan.pc'
     'nv-codec-headers'        = 'install/lib/pkgconfig/ffnvcodec.pc'
-    'cuda'                    = 'bin/nvcc.exe'
     'Vship'                   = 'libvship.a'
     'avm'                     = 'build/libavm_full.a'
     'vvenc'                   = 'lib/release-static/vvenc.lib'
@@ -365,7 +362,7 @@ $ARTIFACT = @{
     'x264'                    = 'libx264.a'
     'Digital-Subband-Video-2' = 'lib/dsv2.lib'
 }
-$TREES = -split ('dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship cuda SVT-AV2 dav2d avm vvenc vvdec x265_git x264 ' +
+$TREES = -split ('dav1d FFmpeg opus SVT-AV1 nv-codec-headers vulkan Vship SVT-AV2 dav2d avm vvenc vvdec x265_git x264 ' +
     'Digital-Subband-Video-2')
 $ENC_OF = @{
     'SVT-AV1' = 'svt-av1'; 'SVT-AV2' = 'svt-av2'; 'x264' = 'x264'; 'x265_git' = 'x265'; 'vvenc' = 'vvenc'
@@ -377,6 +374,11 @@ $FFI_OF = @{
     'vvdec' = 'vvdec vvdec_'; 'Digital-Subband-Video-2' = 'dsv2 dsv_'
     'FFmpeg' = 'annexb,source,lavf (av|avcodec|avformat|swr)_'
 }
+$XT_API = @('av_buffer_create', 'av_channel_layout_channel_from_index', 'av_channel_layout_describe',
+    'av_channel_name', 'av_display_rotation_get', 'av_frame_clone', 'av_get_sample_fmt_name', 'av_opt_set',
+    'av_pix_fmt_desc_get', 'avcodec_descriptor_get', 'avcodec_find_decoder', 'avcodec_profile_name',
+    'avformat_index_get_entries_count', 'avformat_index_get_entry', 'ff_decode_frame_props', 'ff_decode_get_packet',
+    'dav2d_parse_sequence_header')
 # tq decoder -> encoder; trained only by encoder probes
 $PROBE_OF = @{ 'dav1d' = 'SVT-AV1'; 'dav2d' = 'SVT-AV2'; 'vvdec' = 'vvenc' }
 # lib archive if not artifact
@@ -409,9 +411,8 @@ function run_of($t) { if ($PROBE_OF.ContainsKey($t)) { $PROBE_OF[$t] } else { $t
 function want($t) {
     switch -CaseSensitive ($t) {
         'nv-codec-headers' { return ${env:HW} -eq 'cuda' }
-        'vulkan' { return ${env:HW} -eq 'vulkan' }
+        'vulkan' { return (tq) -or ${env:HW} -eq 'vulkan' }
         'Vship' { return tq }
-        'cuda' { return (tq) -and ${env:HW} -eq 'cuda' }
         'SVT-AV2' { return on svtav2 }
         'dav2d' { return (tq) -and ((on svtav2) -or (on avm)) }
         { $_ -cin 'avm', 'vvenc', 'x264' } { return on $t }
@@ -428,7 +429,7 @@ function cleanup_existing {
     foreach ($dir in $TREES) {
         if (!(want $dir) -or !(Test-Path "${BUILD_DIR}/${dir}")) { continue }
         $art = $ARTIFACT[$dir]
-        # tree of another svt fork or hw back; not requested
+        # tree of another svt fork, vship or hw back; not requested
         switch -CaseSensitive ($dir) {
             'SVT-AV1' {
                 $url = & { $PSNativeCommandUseErrorActionPreference = $false; git -C "${BUILD_DIR}/SVT-AV1" config remote.origin.url 2> $null }
@@ -439,8 +440,8 @@ function cleanup_existing {
                 if (!((Test-Path $cfg) -and (has_re "^#define CONFIG_$(${env:HW}.ToUpper()) 1$" $cfg))) { $art = '' }
             }
             'Vship' {
-                $hw = if (Test-Path "${BUILD_DIR}/Vship/include/libvshipSpvShaders.hpp") { 'vulkan' } else { 'cuda' }
-                if ($hw -ne ${env:HW}) { $art = '' }
+                $doc = "${BUILD_DIR}/Vship/src/VshipColor.h"
+                if (!((Test-Path $doc) -and (has 'Vship_SampleUINT10P = 2' $doc))) { $art = '' }
             }
         }
         if ($FFI_OF.ContainsKey($dir)) {
@@ -492,28 +493,6 @@ function clone($tree, $url, $extra = '--filter=blob:none') {
     $script:JOBS += $proc
 }
 
-function fetch_cuda {
-    $url = 'https://developer.download.nvidia.com/compute/cuda/redist'
-
-    if (old_nvidia) {
-        $ver = '12.9.2'
-        $parts = 'cuda_nvcc', 'cuda_cudart', 'cuda_cccl'
-    } else {
-        $ver = [regex]::Matches("$(curl -fsSL "${url}/")", 'redistrib_([\d.]+)\.json').ForEach{ [version]$_.Groups[1].Value } | Sort-Object | Select-Object -Last 1
-        $parts = 'cuda_nvcc', 'libnvvm', 'cuda_crt', 'cuda_cudart', 'cccl'
-    }
-    $redist = curl -fsSL "${url}/redistrib_${ver}.json" | ConvertFrom-Json
-    Remove-Item -Recurse -Force -ErrorAction Ignore "${TMP}/cuda", "${BUILD_DIR}/cuda.part"
-    foreach ($i in $parts) {
-        curl -fsSL "${url}/$($redist.$i.'windows-x86_64'.relative_path)" -o "${TMP}/cuda.zip"
-        Expand-Archive "${TMP}/cuda.zip" "${TMP}/cuda"
-    }
-    $null = New-Item -ItemType Directory "${BUILD_DIR}/cuda.part"
-    Copy-Item -Recurse -Force "${TMP}/cuda/*/*" "${BUILD_DIR}/cuda.part"
-    Move-Item "${BUILD_DIR}/cuda.part" "${BUILD_DIR}/cuda"
-    Remove-Item -Recurse "${TMP}/cuda", "${TMP}/cuda.zip"
-}
-
 function clone_phase {
     loginf b "Cloning repositories in parallel"
 
@@ -527,8 +506,7 @@ function clone_phase {
         clone vulkan/Vulkan-Headers https://github.com/KhronosGroup/Vulkan-Headers.git '--depth 1'
         clone vulkan/Vulkan-Loader https://github.com/KhronosGroup/Vulkan-Loader.git '--depth 1'
     }
-    if (want Vship) { clone Vship https://codeberg.org/Line-fr/Vship '--depth 1' }
-    if ((want cuda) -and !(Test-Path "${BUILD_DIR}/cuda")) { bg fetch_cuda }
+    if (want Vship) { clone Vship https://gitlab.com/emrakyz/turbo-vship '--depth 1' }
     if (want SVT-AV2) { clone SVT-AV2 https://github.com/AOMediaCodec/SVT-AV2 }
     if (want dav2d) { clone dav2d https://code.videolan.org/videolan/dav2d.git }
     if (want avm) { clone avm https://github.com/AOMediaCodec/avm }
@@ -634,31 +612,23 @@ function build_nvheaders {
 }
 
 function build_vship {
-    if (!(enter Vship "Vship (${env:HW})")) { return }
+    # with cuda hwdec only vship needs it
+    build_vulkan
+    if (!(enter Vship)) { return }
 
-    # vship.mk 4 linux; export is a link root
-    sedx 's/__declspec(dllexport)//' src/VshipAPI.h include/VapourSynth4.h
-    $flags = -split '-std=c++17 -DNDEBUG -O3 -I include -DVSHIP_VERSION_MAJOR=5 -DVSHIP_VERSION_MINOR=1 -DVSHIP_VERSION_MINORMINOR=0'
+    # Makefile 4 linux; export is a link root
+    sedx 's/__declspec(dllexport)//' src/VshipAPI.h
+    $flags = -split '-std=c++17 -DNDEBUG -O3 -I include -DVSHIP_VERSION_MAJOR=5 -DVSHIP_VERSION_MINOR=1 -DVSHIP_VERSION_MINORMINOR=2'
 
-    if (${env:HW} -eq 'cuda') {
-        # nvcc takes cl only on win; cl on PATH & VSCMD_VER set, it runs no vcvars
-        $env:VSCMD_VER = Get-Content "${OPT}/msvc/.version"
-        $env:PATH = "${env:VCToolsInstallDir}bin\Hostx64\x64;${env:PATH}"
-        # nvcc tells a visual studio by this file above cl; none: "Host compiler targets unsupported OS"
-        $null = New-Item -Force "${OPT}/msvc/VC/Auxiliary/Build/vcvarsall.bat"
-        nvcc -x cu src/VshipLib.cpp -allow-unsupported-compiler @flags -arch=native --use_fast_math --extra-device-vectorization `
-            -Xcompiler /MT -lib -o libvship.a
-    } else {
-        $host_flags = -split ${env:CXXFLAGS}
-        $vk_flags = (-split '-Wno-ignored-attributes -Wno-unused-variable -Wno-nullability-completeness -Wno-unused-private-field -I') +
-            "${env:VULKAN_SDK}/include"
-        clang++ src/Vulkan/spvFileToCppHeader.cpp @flags @host_flags (-split ${env:LDFLAGS}) -o shaderEmbedder.exe
-        ./shaderEmbedder libvshipSpvShaders include/libvshipSpvShaders.hpp
-        Remove-Item shaderEmbedder.exe
-        clang++ -c src/VshipLib.cpp -DVULKANBUILD @flags @host_flags @vk_flags -o vship.o
-        llvm-ar rcs libvship.a vship.o
-        Remove-Item vship.o
-    }
+    $flags += -split ${env:CXXFLAGS}
+    $vk_flags = (-split '-Wno-ignored-attributes -Wno-unused-variable -Wno-nullability-completeness -Wno-unused-private-field -I') +
+        "${env:VULKAN_SDK}/include"
+    clang++ src/Vulkan/spvFileToCppHeader.cpp @flags (-split ${env:LDFLAGS}) -o shaderEmbedder.exe
+    ./shaderEmbedder libvshipSpvShaders include/libvshipSpvShaders.hpp
+    Remove-Item shaderEmbedder.exe
+    clang++ -c src/VshipLib.cpp @flags @vk_flags -o vship.o
+    llvm-ar rcs libvship.a vship.o
+    Remove-Item vship.o
 
     loginf g "Vship built successfully"
 }
@@ -674,6 +644,22 @@ function build_ffmpeg {
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\
 #endif\
 ' libavutil/hwcontext_vulkan.c
+
+    # cuvid needs to use bypass 2 for lossless x264 (nvidia driver bug)
+    sedx '/^    int progressive_sequence;$/a\
+    int bypass;' libavcodec/cuviddec.c
+    sedx '/^static int cuvid_decode_packet/,/^}/s/^        cupkt\.payload = avpkt->data;$/&\
+\
+        if ((avctx->profile \& 0xff) == AV_PROFILE_H264_HIGH_444_PREDICTIVE \&\& !ctx->bypass) {\
+            ctx->bypass = 1;\
+            for (int i = 0; i < FFMIN(avpkt->size, 1024); i++)\
+                if (!memcmp(avpkt->data + i, "x264 - core ", 12))\
+                    ctx->bypass += atoi(avpkt->data + i + 12) < 151;\
+        }/' libavcodec/cuviddec.c
+    sedx '/^static int CUDAAPI cuvid_handle_picture_decode/,/^}/s/^    if(picparams->intra_pic_flag)$/    if (ctx->bypass \&\& picparams->CodecSpecific.h264.qpprime_y_zero_transform_bypass_flag)\
+        picparams->CodecSpecific.h264.qpprime_y_zero_transform_bypass_flag = ctx->bypass;\
+\
+&/' libavcodec/cuviddec.c
 
     # static only, avcodec & avformat copies of avutil vulkan.c & file_open.c clash in own lto
     sedx '/^OBJS-.(CONFIG_VULKAN) .*+= vulkan\.o vulkan_video\.o$/s/ vulkan\.o / /' libavcodec/Makefile
@@ -959,6 +945,7 @@ function lto_lib($tree, $a, $out) {
     @(
         (Select-String -CaseSensitive -AllMatches "\b(xav_)?${pre}[A-Za-z0-9_]+" $src).Matches.Value
         if ($nat) { & ${env:NM} -u --format=just-symbols "@${d}/nat.rsp" }
+        $XT_API
     ) | Where-Object { $_ -and !$_.EndsWith(':') } | Sort-Object -CaseSensitive -Unique > "${d}/api"
     llvm-link "@${d}/bc.rsp" -o "${d}/a.bc"
     opt '-passes=internalize,lto<O3>' "-internalize-public-api-file=${d}/api" -inline-threshold=1000 -extra-vectorizer-passes `
@@ -2079,7 +2066,7 @@ function main {
     }
     loginf g "Encoders: ${enc_list}"
 
-    loginf g "Hardware backend: ${env:HW}"
+    loginf g "Hwdec backend: ${env:HW}"
 
     if ($interactive) {
         Write-Host "`n${C}Select SVT-AV1 fork:${N}"

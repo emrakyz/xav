@@ -6,9 +6,14 @@ use core::{
     ptr::null_mut,
 };
 
-use crate::{Xerr, error::fatal, vship::PinPool};
+use crate::{
+    Xerr,
+    error::fatal,
+    vship::{HOLD, PinPool},
+};
 
 const DAV1D_ERR_AGAIN: c_int = -11;
+const FRAME_DELAY: c_int = 16;
 const PIC_ALIGN: usize = 64;
 
 #[repr(C)]
@@ -50,15 +55,15 @@ const _: [(); 264] = [(); offset_of!(Picture, allocator_data)];
 
 // size, align, pin, resolve only once
 #[repr(align(64))]
-struct PicCtx {
-    pool: PinPool<1>,
-    stride: [isize; 2],
-    off: [u32; 2],
-    total: u32,
+pub struct PicCtx {
+    pub pool: PinPool<1>,
+    pub stride: [isize; 2],
+    pub off: [u32; 2],
+    pub total: u32,
 }
 
 impl PicCtx {
-    const fn new(w: u32, h: u32) -> Self {
+    pub const fn new(w: u32, h: u32) -> Self {
         let aligned_w = (w as usize + 127) & !127;
         let aligned_h = (h as usize + 127) & !127;
         let mut y_stride = aligned_w * 2;
@@ -104,7 +109,6 @@ unsafe extern "C" fn pic_release(pic: *mut Picture, ctx: *const c_void) {
 
 unsafe extern "C" {
     fn dav1d_default_settings(s: *mut Settings);
-    fn dav1d_get_frame_delay(s: *const Settings) -> c_int;
     fn dav1d_open(c_out: *mut *mut c_void, s: *const Settings) -> c_int;
     fn dav1d_send_data(c: *mut c_void, data: *mut Data) -> c_int;
     fn dav1d_get_picture(c: *mut c_void, out: *mut Picture) -> c_int;
@@ -123,66 +127,38 @@ unsafe extern "C" {
 const unsafe extern "C" fn noop_free(_: *const u8, _: *mut c_void) {}
 
 pub struct Dav1dDec {
-    pic_ctx: Box<PicCtx>,
+    _pic_ctx: Box<PicCtx>,
     ctx: *mut c_void,
-    lowlat: *mut c_void,
-    active: *mut c_void,
-    frame_delay: usize,
-    threads: i32,
-    pic: Picture,
+    pics: [Picture; HOLD],
 }
 
 impl Dav1dDec {
     pub fn new(threads: i32, w: u32, h: u32) -> Result<Self, Xerr> {
         let pic_ctx = Box::new(PicCtx::new(w, h));
-        let settings = Self::settings(threads, 0, (&raw const *pic_ctx).cast());
-        let frame_delay = unsafe { dav1d_get_frame_delay(&raw const settings) }.max(1) as usize;
-        let ctx = Self::open(&settings)?;
-        Ok(Self {
-            pic_ctx,
-            ctx,
-            lowlat: null_mut(),
-            active: ctx,
-            frame_delay,
-            threads,
-            pic: unsafe { zeroed() },
-        })
-    }
-
-    fn settings(threads: i32, max_frame_delay: c_int, ctx: *const c_void) -> Settings {
-        let mut settings = unsafe { zeroed::<Settings>() };
-        unsafe { dav1d_default_settings(&raw mut settings) };
-        settings.n_threads = threads.min(256);
-        settings.max_frame_delay = max_frame_delay;
-        settings.apply_grain = 0;
-        settings.allocator = PicAllocator {
-            cookie: ctx,
+        let mut s = unsafe { zeroed::<Settings>() };
+        unsafe { dav1d_default_settings(&raw mut s) };
+        s.n_threads = threads.min(256);
+        s.max_frame_delay = FRAME_DELAY;
+        s.apply_grain = 0;
+        s.allocator = PicAllocator {
+            cookie: (&raw const *pic_ctx).cast(),
             alloc: Some(pic_alloc),
             release: Some(pic_release),
         };
-        settings
-    }
-
-    fn open(settings: &Settings) -> Result<*mut c_void, Xerr> {
         let mut ctx: *mut c_void = null_mut();
-        if unsafe { dav1d_open(&raw mut ctx, settings) } < 0 {
+        if unsafe { dav1d_open(&raw mut ctx, &raw const s) } < 0 {
             return Err("dav1d: open failed".into());
         }
-        Ok(ctx)
+        Ok(Self {
+            _pic_ctx: pic_ctx,
+            ctx,
+            pics: unsafe { zeroed() },
+        })
     }
 
-    pub fn load(&mut self, obu: &[u8], frame_cnt: usize) {
+    pub fn load(&mut self, obu: &[u8]) {
         unsafe {
-            self.active = if frame_cnt <= self.frame_delay {
-                if self.lowlat.is_null() {
-                    let s = Self::settings(self.threads, 1, (&raw const *self.pic_ctx).cast());
-                    self.lowlat = Self::open(&s).unwrap_or_else(|e| fatal(e));
-                }
-                self.lowlat
-            } else {
-                self.ctx
-            };
-            dav1d_flush(self.active);
+            dav1d_flush(self.ctx);
             let mut data = zeroed::<Data>();
             dav1d_data_wrap(
                 &raw mut data,
@@ -191,27 +167,31 @@ impl Dav1dDec {
                 noop_free,
                 null_mut(),
             );
-            dav1d_send_data(self.active, &raw mut data);
+            dav1d_send_data(self.ctx, &raw mut data);
         }
     }
 
     pub const fn strides(&self) -> [i64; 3] {
-        let p = &self.pic;
+        let p = &self.pics[0];
         [p.stride[0] as i64, p.stride[1] as i64, p.stride[1] as i64]
     }
 
-    pub fn dec_next(&mut self) -> [*const u8; 3] {
+    // picture of `i` stays alive until its next call
+    pub fn dec_next(&mut self, i: usize) -> [*const u8; 3] {
         unsafe {
-            dav1d_picture_unref(&raw mut self.pic);
-            let r = dav1d_get_picture(self.active, &raw mut self.pic);
+            let p = self.pics.get_unchecked_mut(i);
+            dav1d_picture_unref(p);
+            let mut r = dav1d_get_picture(self.ctx, p);
             if r != 0 {
                 cold_path();
+                // whole chunk is in flight; 2nd call drains
                 if r == DAV1D_ERR_AGAIN {
-                    fatal(format_args!("dav1d: probe truncated"));
+                    r = dav1d_get_picture(self.ctx, p);
                 }
-                fatal(format_args!("dav1d: decode error {r}"));
+                if r != 0 {
+                    fatal(format_args!("dav1d: probe truncated or decode error {r}"));
+                }
             }
-            let p = &self.pic;
             [
                 p.data[0].cast::<u8>().cast_const(),
                 p.data[1].cast::<u8>().cast_const(),
@@ -224,9 +204,8 @@ impl Dav1dDec {
 impl Drop for Dav1dDec {
     fn drop(&mut self) {
         unsafe {
-            dav1d_picture_unref(&raw mut self.pic);
-            if !self.lowlat.is_null() {
-                dav1d_close(&raw mut self.lowlat);
+            for p in &mut self.pics {
+                dav1d_picture_unref(p);
             }
             dav1d_close(&raw mut self.ctx);
         }

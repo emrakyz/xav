@@ -1,12 +1,14 @@
-use alloc::string::String;
+use alloc::{
+    alloc::{alloc, dealloc},
+    string::String,
+};
 use core::{
+    alloc::Layout,
     cell::Cell,
     ffi::{CStr, c_void},
     hint::cold_path,
     mem::MaybeUninit,
-    ops::{Deref, DerefMut},
-    ptr::{NonNull, null, null_mut},
-    slice::{from_raw_parts, from_raw_parts_mut},
+    ptr::null_mut,
     sync::atomic::{
         AtomicPtr,
         Ordering::{Acquire, Relaxed, Release},
@@ -19,21 +21,18 @@ use crate::{
     source::VidInf,
     vship::{
         VshipChromaLocation::{Left, TopLeft},
-        VshipColorFamily::Yuv,
         VshipPrimaries::{
             Bt470Bg as PrimBt470Bg, Bt470M as PrimBt470M, Bt709 as PrimBt709, Bt2020, Internal,
         },
         VshipRange::{Full, Limited},
-        VshipSample::{Uint8, Uint10},
-        VshipStructType::{
-            InitButter, InitCvvdp, InitSsimu2, ScoreButter, ScoreCvvdp, ScoreSsimu2,
-        },
+        VshipSample::{Uint8, Uint10, Uint10P},
+        VshipStructType::{InitButter, InitCvvdp, InitSsimu2, ScoreButter},
         VshipTransferFunction::{
             Bt470Bg as TrBt470Bg, Bt470M as TrBt470M, Bt601, Bt709 as TrBt709, Hlg, Linear, Pq,
             Srgb, St428,
         },
         VshipYuvMatrix::{
-            Bt470Bg as YmBt470Bg, Bt709 as YmBt709, Bt2020Cl, Bt2020Ncl, Bt2100Ictcp, Rgb, St170M,
+            Bt470Bg as YmBt470Bg, Bt709 as YmBt709, Bt2020Cl, Bt2020Ncl, Bt2100Ictcp, St170M,
         },
     },
 };
@@ -151,9 +150,7 @@ enum VshipStructType {
     InitSsimu2 = 1,
     InitButter = 2,
     InitCvvdp = 3,
-    ScoreSsimu2 = 4,
     ScoreButter = 5,
-    ScoreCvvdp = 6,
 }
 
 #[repr(C)]
@@ -187,12 +184,6 @@ struct VshipInitCvvdp {
 }
 
 #[repr(C)]
-struct VshipScoreSsimu2 {
-    struct_type: VshipStructType,
-    score: f64,
-}
-
-#[repr(C)]
 struct VshipScoreButter {
     struct_type: VshipStructType,
     norm_q: f64,
@@ -202,26 +193,12 @@ struct VshipScoreButter {
     dststride: i64,
 }
 
-#[repr(C)]
-struct VshipScoreCvvdp {
-    struct_type: VshipStructType,
-    score: f64,
-    dstp: *const u8,
-    dststride: i64,
-}
-
 #[repr(i32)]
 #[derive(Copy, Clone)]
-#[allow(dead_code)]
 enum VshipSample {
-    Float = 0,
-    Half = 1,
-    Uint8 = 2,
-    Uint9 = 3,
-    Uint10 = 5,
-    Uint12 = 7,
-    Uint14 = 9,
-    Uint16 = 11,
+    Uint8 = 0,
+    Uint10 = 1,
+    Uint10P = 2,
 }
 
 #[repr(i32)]
@@ -229,13 +206,6 @@ enum VshipSample {
 enum VshipRange {
     Limited = 0,
     Full = 1,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct VshipChromaSubsample {
-    subw: i32,
-    subh: i32,
 }
 
 #[repr(i32)]
@@ -250,16 +220,7 @@ enum VshipChromaLocation {
 
 #[repr(i32)]
 #[derive(Copy, Clone)]
-#[allow(dead_code)]
-enum VshipColorFamily {
-    Yuv = 0,
-    Rgb = 1,
-}
-
-#[repr(i32)]
-#[derive(Copy, Clone)]
 enum VshipYuvMatrix {
-    Rgb = 0,
     Bt709 = 1,
     Bt470Bg = 5,
     St170M = 6,
@@ -310,9 +271,7 @@ struct VshipColorspace {
     target_height: i64,
     sample: VshipSample,
     range: VshipRange,
-    subsampling: VshipChromaSubsample,
     chroma_location: VshipChromaLocation,
-    color_family: VshipColorFamily,
     yuv_matrix: VshipYuvMatrix,
     transfer_function: VshipTransferFunction,
     primaries: VshipPrimaries,
@@ -321,51 +280,78 @@ struct VshipColorspace {
 
 const GPU: i32 = 0;
 const PIN_ALIGN: usize = 64;
-const PIN_SLACK: usize = PIN_ALIGN + 7;
+const PAGE: usize = 4096;
+const HUGE: usize = 2 * 1024 * 1024;
+// small pictures share a block
+const PIN_BLOCK: usize = 2 * HUGE;
+
+// ssimu2/butter frames in flight; cvvdp frames of a batch, 2 batches in flight
+pub const SLOTS: usize = 4;
+pub const BATCHES: usize = 2;
+pub const BATCH: usize = 8;
+// decoded pictures alive at once
+pub const HOLD: usize = BATCH * BATCHES;
 
 unsafe extern "C" {
-    fn Vship_GPUFullCheck(gpu_id: i32) -> i32;
     fn Vship_PinnedMalloc2(ptr: *mut *mut c_void, size: u64, gpu_id: i32) -> i32;
     fn Vship_PinnedFree2(ptr: *mut c_void, gpu_id: i32) -> i32;
     fn Vship_InitHandler(handler: *mut *mut c_void, argument: *const c_void) -> i32;
     fn Vship_FreeHandler(handler: *mut c_void) -> i32;
-    fn Vship_ComputeHandler(
+    fn Vship_HostRegister(ptr: *mut c_void, size: u64, gpu_id: i32) -> i32;
+    fn Vship_HostUnregister(ptr: *mut c_void, gpu_id: i32) -> i32;
+    fn Vship_SSIMU2Submit(
         handler: *mut c_void,
-        score: *mut c_void,
         srcp1: *const *const u8,
         srcp2: *const *const u8,
         line_size: *const i64,
         line_size2: *const i64,
+        slot: i32,
+    ) -> i32;
+    fn Vship_SSIMU2Wait(handler: *mut c_void, score: *mut f64, slot: i32) -> i32;
+    fn Vship_ButterSubmit(
+        handler: *mut c_void,
+        srcp1: *const *const u8,
+        srcp2: *const *const u8,
+        line_size: *const i64,
+        line_size2: *const i64,
+        slot: i32,
+    ) -> i32;
+    fn Vship_ButterWait(handler: *mut c_void, score: *mut VshipScoreButter, slot: i32) -> i32;
+    fn Vship_CVVDPSubmitBatch(
+        handler: *mut c_void,
+        srcp1: *const *const u8,
+        srcp2: *const *const u8,
+        line_size: *const i64,
+        line_size2: *const i64,
+        cnt: i32,
+        slot: i32,
+    ) -> i32;
+    fn Vship_CVVDPWaitBatch(handler: *mut c_void, scores: *mut f64, cnt: i32, slot: i32) -> i32;
+    fn Vship_CVVDPWaitBatchFrames(
+        handler: *mut c_void,
+        scores: *mut f64,
+        cnt: i32,
+        slot: i32,
     ) -> i32;
     fn Vship_Reset(handler: *mut c_void) -> i32;
-    fn Vship_ResetScore(handler: *mut c_void) -> i32;
     fn Vship_GetDetailedLastError(out_msg: *mut i8, len: i32) -> i32;
     fn Vship_GetDetailedLastErrorHandler(handler: *mut c_void, out_msg: *mut i8, len: i32) -> i32;
 }
 
-pub struct PinnedBuf {
-    ptr: *mut u8,
-    len: usize,
-}
+type Planes = [*const u8; 3];
 
-impl PinnedBuf {
-    pub fn new(len: usize) -> Result<Self, Xerr> {
-        if len == 0 {
-            return Ok(Self {
-                ptr: NonNull::dangling().as_ptr(),
-                len: 0,
-            });
-        }
-        Ok(Self {
-            ptr: pin_new(len)?,
-            len,
-        })
-    }
+// head of a block of pictures; `len` 0 is from vship
+#[repr(C, align(64))]
+struct Block {
+    next: *mut Self,
+    raw: *mut u8,
+    len: usize,
 }
 
 pub struct PinPool<const N: usize> {
     shared: [AtomicPtr<u8>; N],
     local: [Cell<*mut u8>; N],
+    blocks: Cell<*mut Block>,
 }
 
 impl<const N: usize> PinPool<N> {
@@ -373,6 +359,7 @@ impl<const N: usize> PinPool<N> {
         Self {
             shared: [const { AtomicPtr::new(null_mut()) }; N],
             local: [const { Cell::new(null_mut()) }; N],
+            blocks: Cell::new(null_mut()),
         }
     }
 
@@ -385,7 +372,7 @@ impl<const N: usize> PinPool<N> {
             h = unsafe { self.shared.get_unchecked(cls) }.swap(null_mut(), Acquire);
             if h.is_null() {
                 cold_path();
-                return pin_alloc(sz());
+                return self.grow(l, sz());
             }
         }
         l.set(unsafe { h.cast::<*mut u8>().read() });
@@ -404,6 +391,26 @@ impl<const N: usize> PinPool<N> {
             }
         }
     }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&self, l: &Cell<*mut u8>, sz: usize) -> *mut u8 {
+        let sz = sz.next_multiple_of(PIN_ALIGN);
+        let len = (size_of::<Block>() + sz)
+            .max(PIN_BLOCK)
+            .next_multiple_of(HUGE);
+        let b = pin_block(len).unwrap_or_else(|e| fatal(e));
+        unsafe { (*b).next = self.blocks.replace(b) };
+        let first = unsafe { b.add(1) }.cast::<u8>();
+        let mut h = null_mut();
+        for i in 1..(len - size_of::<Block>()) / sz {
+            let p = unsafe { first.add(i * sz) };
+            unsafe { p.cast::<*mut u8>().write(h) };
+            h = p;
+        }
+        l.set(h);
+        first
+    }
 }
 
 #[cold]
@@ -414,81 +421,75 @@ fn pin_err() -> Xerr {
     vship_err_str(&errbuf)
 }
 
-// vulkan gives 16B vma suballocations
-// head puts raw one qword under the aligned base; freeHost needs exact ptr
-fn pin_new(sz: usize) -> Result<*mut u8, Xerr> {
-    let mut ptr = MaybeUninit::<*mut u8>::uninit();
-    if unsafe { Vship_PinnedMalloc2(ptr.as_mut_ptr().cast(), (sz + PIN_SLACK) as u64, GPU) } != 0 {
-        return Err(pin_err());
+const unsafe fn pin_layout(len: usize) -> Layout {
+    unsafe { Layout::from_size_align_unchecked(len + HUGE, PAGE) }
+}
+
+// cpu gets huge pages, gpu reads them in place; vship memory has small pages
+fn pin_block(len: usize) -> Result<*mut Block, Xerr> {
+    unsafe {
+        let lay = pin_layout(len);
+        let raw = alloc(lay);
+        if !raw.is_null() {
+            let b = raw.map_addr(|a| a.next_multiple_of(HUGE)).cast::<Block>();
+            if Vship_HostRegister(b.cast(), len as u64, GPU) == 0 {
+                b.write(Block {
+                    next: null_mut(),
+                    raw,
+                    len,
+                });
+                return Ok(b);
+            }
+            dealloc(raw, lay);
+        }
+        let mut raw = MaybeUninit::<*mut u8>::uninit();
+        if Vship_PinnedMalloc2(raw.as_mut_ptr().cast(), (len + PIN_ALIGN) as u64, GPU) != 0 {
+            return Err(pin_err());
+        }
+        let raw = raw.assume_init();
+        let b = raw
+            .map_addr(|a| a.next_multiple_of(PIN_ALIGN))
+            .cast::<Block>();
+        b.write(Block {
+            next: null_mut(),
+            raw,
+            len: 0,
+        });
+        Ok(b)
     }
-    let raw = unsafe { ptr.assume_init() };
-    let p = raw.map_addr(|a| (a + PIN_SLACK) & !(PIN_ALIGN - 1));
-    unsafe { p.cast::<*mut u8>().sub(1).write(raw) };
-    Ok(p)
-}
-
-#[cold]
-#[inline(never)]
-fn pin_alloc(sz: usize) -> *mut u8 {
-    pin_new(sz).unwrap_or_else(|e| fatal(e))
-}
-
-fn pin_free(p: *mut u8) {
-    unsafe { Vship_PinnedFree2(p.cast::<*mut u8>().sub(1).read().cast(), GPU) };
 }
 
 impl<const N: usize> Drop for PinPool<N> {
     fn drop(&mut self) {
-        for i in 0..N {
-            let s = unsafe { self.shared.get_unchecked(i) };
-            for mut h in [
-                unsafe { self.local.get_unchecked(i) }.get(),
-                s.swap(null_mut(), Acquire),
-            ] {
-                while !h.is_null() {
-                    let next = unsafe { h.cast::<*mut u8>().read() };
-                    pin_free(h);
-                    h = next;
+        let mut b = self.blocks.get();
+        while !b.is_null() {
+            unsafe {
+                let Block { next, raw, len } = b.read();
+                if len == 0 {
+                    Vship_PinnedFree2(raw.cast(), GPU);
+                } else {
+                    Vship_HostUnregister(b.cast(), GPU);
+                    dealloc(raw, pin_layout(len));
                 }
+                b = next;
             }
         }
     }
 }
 
-impl Deref for PinnedBuf {
-    type Target = [u8];
-
-    #[inline]
-    fn deref(&self) -> &[u8] {
-        unsafe { from_raw_parts(self.ptr, self.len) }
-    }
-}
-
-impl DerefMut for PinnedBuf {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut [u8] {
-        unsafe { from_raw_parts_mut(self.ptr, self.len) }
-    }
-}
-
-impl Drop for PinnedBuf {
-    fn drop(&mut self) {
-        if self.len != 0 {
-            pin_free(self.ptr);
-        }
+// chunk memory is never unmapped; only its new part is registered, all of it is copied if that fails
+#[cold]
+#[inline(never)]
+pub fn pin_chnk(yuv: *mut u8, done: usize, len: usize, cap: usize) -> usize {
+    let end = len.next_multiple_of(HUGE).min(cap.next_multiple_of(PAGE));
+    if unsafe { Vship_HostRegister(yuv.add(done).cast(), (end - done) as u64, GPU) } == 0 {
+        end
+    } else {
+        usize::MAX
     }
 }
 
 pub struct VshipProcessor(*mut c_void);
-
-pub fn init_device() -> Result<(), Xerr> {
-    if unsafe { Vship_GPUFullCheck(GPU) } != 0 {
-        let mut errbuf = MaybeUninit::<[u8; 1024]>::uninit();
-        vship_get_err(&mut errbuf);
-        return Err(vship_err_str(&errbuf));
-    }
-    Ok(())
-}
 
 impl VshipProcessor {
     pub fn new<const DIS_10B: bool>(
@@ -499,8 +500,9 @@ impl VshipProcessor {
         use_butter: bool,
         disp: Option<Disp>,
     ) -> Result<Self, Xerr> {
-        let src = create_yuv_colorspace(width, height, inf.is_10b, inf);
-        let dis = create_yuv_colorspace(width, height, DIS_10B, inf);
+        let src =
+            create_yuv_colorspace(width, height, if inf.is_10b { Uint10P } else { Uint8 }, inf);
+        let dis = create_yuv_colorspace(width, height, if DIS_10B { Uint10 } else { Uint8 }, inf);
         let mut handler: *mut c_void = null_mut();
 
         let ret = if use_cvvdp {
@@ -556,88 +558,104 @@ impl VshipProcessor {
         vship_err_str(&errbuf)
     }
 
-    #[inline]
-    fn compute(
-        &self,
-        score: *mut c_void,
-        planes1: [*const u8; 3],
-        planes2: [*const u8; 3],
-        line_sizes1: [i64; 3],
-        line_sizes2: [i64; 3],
-    ) -> Result<(), Xerr> {
-        if unsafe {
-            Vship_ComputeHandler(
-                self.0,
-                score,
-                planes1.as_ptr(),
-                planes2.as_ptr(),
-                line_sizes1.as_ptr(),
-                line_sizes2.as_ptr(),
-            )
-        } != 0
-        {
+    #[inline(always)]
+    fn chk(&self, ret: i32) {
+        if ret != 0 {
             cold_path();
-            return Err(self.err());
+            fatal(self.err());
         }
-        Ok(())
     }
 
-    pub fn comp_ssimu2(
+    pub fn submit_ssimu2(
         &self,
-        planes1: [*const u8; 3],
-        planes2: [*const u8; 3],
-        line_sizes1: [i64; 3],
-        line_sizes2: [i64; 3],
-    ) -> Result<f32, Xerr> {
-        let mut score = MaybeUninit::<VshipScoreSsimu2>::uninit();
-        let p = score.as_mut_ptr();
-        unsafe { (*p).struct_type = ScoreSsimu2 };
-        self.compute(p.cast(), planes1, planes2, line_sizes1, line_sizes2)?;
-        Ok(unsafe { (*p).score } as f32)
+        src: &Planes,
+        dis: &Planes,
+        ls: &[i64; 3],
+        ls2: &[i64; 3],
+        slot: usize,
+    ) {
+        self.chk(unsafe {
+            Vship_SSIMU2Submit(
+                self.0,
+                src.as_ptr(),
+                dis.as_ptr(),
+                ls.as_ptr(),
+                ls2.as_ptr(),
+                slot as i32,
+            )
+        });
     }
 
-    pub fn comp_butter(
+    pub fn wait_ssimu2(&self, slot: usize) -> f32 {
+        let mut score = MaybeUninit::uninit();
+        self.chk(unsafe { Vship_SSIMU2Wait(self.0, score.as_mut_ptr(), slot as i32) });
+        unsafe { score.assume_init() as f32 }
+    }
+
+    pub fn submit_butter(
         &self,
-        planes1: [*const u8; 3],
-        planes2: [*const u8; 3],
-        line_sizes1: [i64; 3],
-        line_sizes2: [i64; 3],
-    ) -> Result<f32, Xerr> {
+        src: &Planes,
+        dis: &Planes,
+        ls: &[i64; 3],
+        ls2: &[i64; 3],
+        slot: usize,
+    ) {
+        self.chk(unsafe {
+            Vship_ButterSubmit(
+                self.0,
+                src.as_ptr(),
+                dis.as_ptr(),
+                ls.as_ptr(),
+                ls2.as_ptr(),
+                slot as i32,
+            )
+        });
+    }
+
+    pub fn wait_butter(&self, slot: usize) -> f32 {
         let mut score = MaybeUninit::<VshipScoreButter>::uninit();
         let p = score.as_mut_ptr();
-        unsafe {
-            (*p).struct_type = ScoreButter;
-            (*p).dstp = null();
-            (*p).dststride = 0;
-        }
-        self.compute(p.cast(), planes1, planes2, line_sizes1, line_sizes2)?;
-        Ok(unsafe { (*p).norm_q } as f32)
+        unsafe { (*p).struct_type = ScoreButter };
+        self.chk(unsafe { Vship_ButterWait(self.0, p, slot as i32) });
+        unsafe { (*p).norm_q as f32 }
     }
 
-    pub fn comp_cvvdp(
+    pub fn submit_cvvdp(
         &self,
-        planes1: [*const u8; 3],
-        planes2: [*const u8; 3],
-        line_sizes1: [i64; 3],
-        line_sizes2: [i64; 3],
-    ) -> Result<f32, Xerr> {
-        let mut score = MaybeUninit::<VshipScoreCvvdp>::uninit();
-        let p = score.as_mut_ptr();
-        unsafe {
-            (*p).struct_type = ScoreCvvdp;
-            (*p).dstp = null();
-            (*p).dststride = 0;
+        src: &[Planes],
+        dis: &[Planes; BATCH],
+        ls: &[i64; 3],
+        ls2: &[i64; 3],
+        slot: usize,
+    ) {
+        self.chk(unsafe {
+            Vship_CVVDPSubmitBatch(
+                self.0,
+                src.as_ptr().cast(),
+                dis.as_ptr().cast(),
+                ls.as_ptr(),
+                ls2.as_ptr(),
+                src.len() as i32,
+                slot as i32,
+            )
+        });
+    }
+
+    pub fn wait_cvvdp(&self, per_frame: bool, dst: &mut [f32], slot: usize) {
+        let mut scores = [0.0; BATCH];
+        let wait = if per_frame {
+            Vship_CVVDPWaitBatchFrames
+        } else {
+            Vship_CVVDPWaitBatch
+        };
+        self.chk(unsafe { wait(self.0, scores.as_mut_ptr(), dst.len() as i32, slot as i32) });
+        for (d, s) in dst.iter_mut().zip(scores) {
+            *d = s as f32;
         }
-        self.compute(p.cast(), planes1, planes2, line_sizes1, line_sizes2)?;
-        Ok(unsafe { (*p).score } as f32)
     }
 
     pub fn reset_cvvdp(&self) {
         unsafe { Vship_Reset(self.0) };
-    }
-
-    pub fn reset_cvvdp_score(&self) {
-        unsafe { Vship_ResetScore(self.0) };
     }
 }
 
@@ -647,14 +665,18 @@ impl Drop for VshipProcessor {
     }
 }
 
-fn create_yuv_colorspace(width: u32, height: u32, is_10b: bool, inf: &VidInf) -> VshipColorspace {
+fn create_yuv_colorspace(
+    width: u32,
+    height: u32,
+    sample: VshipSample,
+    inf: &VidInf,
+) -> VshipColorspace {
     let chroma_loc = match inf.chroma_sample_position {
         2 => TopLeft,
         _ => Left,
     };
 
     let matrix_val = match inf.matrix_coefficients {
-        0 => Rgb,
         5 => YmBt470Bg,
         6 => St170M,
         9 => Bt2020Ncl,
@@ -688,18 +710,14 @@ fn create_yuv_colorspace(width: u32, height: u32, is_10b: bool, inf: &VidInf) ->
         _ => Limited,
     };
 
-    let sample_val = if is_10b { Uint10 } else { Uint8 };
-
     VshipColorspace {
         width: i64::from(width),
         height: i64::from(height),
         target_width: -1,
         target_height: -1,
-        sample: sample_val,
+        sample,
         range: range_val,
-        subsampling: VshipChromaSubsample { subw: 1, subh: 1 },
         chroma_location: chroma_loc,
-        color_family: Yuv,
         yuv_matrix: matrix_val,
         transfer_function: transfer_val,
         primaries: primaries_val,

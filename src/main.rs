@@ -244,7 +244,7 @@ const VW: usize = {
     let w = wmax(w, env!("XAV_V_VVDEC").len());
     #[cfg(feature = "vship")]
     let w = wmax(w, env!("XAV_V_VSHIP").len());
-    #[cfg(all(feature = "vship", not(feature = "cuda")))]
+    #[cfg(feature = "vship")]
     let w = wmax(w, env!("XAV_V_VULKAN").len());
     w
 };
@@ -325,9 +325,6 @@ fn print_help() {
     #[cfg(feature = "vship")]
     {
         println!("{C}VSHIP:       {G}{:<VW$}  {B}{}{N}", env!("XAV_V_VSHIP"), env!("XAV_D_VSHIP"));
-        #[cfg(feature = "cuda")]
-        println!("{C}CUDA:        {G}{}{N}", env!("XAV_V_CUDA"));
-        #[cfg(not(feature = "cuda"))]
         println!("{C}VULKAN:      {G}{:<VW$}  {B}{}{N}", env!("XAV_V_VULKAN"), env!("XAV_D_VULKAN"));
         println!("{C}GPU Drivers: {G}{}{N}", env!("XAV_V_GPU"));
     }
@@ -1049,7 +1046,14 @@ fn run() -> Result<(), Xerr> {
     }
 
     restore();
-    Ok(())
+    #[cfg(xav_pgo)]
+    {
+        unsafe extern "C" {
+            fn __llvm_profile_write_file() -> i32;
+        }
+        unsafe { __llvm_profile_write_file() };
+    }
+    exit(0)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

@@ -6,7 +6,11 @@ use core::{
     ptr::null_mut,
 };
 
-use crate::{Xerr, error::fatal, vship::PinPool};
+use crate::{
+    Xerr,
+    error::fatal,
+    vship::{HOLD, PinPool},
+};
 
 const PIC_ALIGN: usize = 64;
 
@@ -134,7 +138,7 @@ const unsafe extern "C" fn noop_free(_: *const u8, _: *mut c_void) {}
 pub struct Dav2dDec {
     _pic_ctx: Box<PicCtx>,
     ctx: *mut c_void,
-    pic: Picture,
+    pics: [Picture; HOLD],
 }
 
 impl Dav2dDec {
@@ -156,13 +160,13 @@ impl Dav2dDec {
         Ok(Self {
             _pic_ctx: pic_ctx,
             ctx,
-            pic: unsafe { zeroed() },
+            pics: unsafe { zeroed() },
         })
     }
 
     // whole chunk then drain: the last frames (implicit ones too) come out;
-    // drain waits on frame threads, no EAGAIN, no 2nd low-latency context
-    pub fn load(&mut self, obu: &[u8], _: usize) {
+    // drain waits on frame threads, no EAGAIN
+    pub fn load(&mut self, obu: &[u8]) {
         unsafe {
             dav2d_flush(self.ctx);
             let mut data = zeroed::<Data>();
@@ -179,19 +183,20 @@ impl Dav2dDec {
     }
 
     pub const fn strides(&self) -> [i64; 3] {
-        let p = &self.pic;
+        let p = &self.pics[0];
         [p.stride[0] as i64, p.stride[1] as i64, p.stride[1] as i64]
     }
 
-    pub fn dec_next(&mut self) -> [*const u8; 3] {
+    // picture of `i` stays alive until its next call
+    pub fn dec_next(&mut self, i: usize) -> [*const u8; 3] {
         unsafe {
-            dav2d_picture_unref(&raw mut self.pic);
-            let r = dav2d_get_picture(self.ctx, &raw mut self.pic);
+            let p = self.pics.get_unchecked_mut(i);
+            dav2d_picture_unref(p);
+            let r = dav2d_get_picture(self.ctx, p);
             if r != 0 {
                 cold_path();
                 fatal(format_args!("dav2d: probe truncated or decode error {r}"));
             }
-            let p = &self.pic;
             [
                 p.data[0].cast::<u8>().cast_const(),
                 p.data[1].cast::<u8>().cast_const(),
@@ -204,7 +209,9 @@ impl Dav2dDec {
 impl Drop for Dav2dDec {
     fn drop(&mut self) {
         unsafe {
-            dav2d_picture_unref(&raw mut self.pic);
+            for p in &mut self.pics {
+                dav2d_picture_unref(p);
+            }
             dav2d_close(&raw mut self.ctx);
         }
     }

@@ -6,8 +6,6 @@ use core::{
 #[cfg(feature = "vship")]
 use core::{hint::cold_path, ptr::null_mut};
 
-#[cfg(feature = "vship")]
-use crate::error::fatal;
 use crate::{
     error::Xerr,
     io::Write,
@@ -15,6 +13,8 @@ use crate::{
     source::VidInf,
     util::{C, W, Y},
 };
+#[cfg(feature = "vship")]
+use crate::{error::fatal, vship::HOLD};
 
 pub const DSV2_ENC_SIZE: usize = 576;
 pub const DSV2_OFF_META: usize = 392;
@@ -326,7 +326,7 @@ unsafe extern "C" {
 pub struct Dsv2Dec {
     dec: Dec,
     pos: *mut u8,
-    frame: *mut Frame,
+    frames: [*mut Frame; HOLD],
 }
 
 #[cfg(feature = "vship")]
@@ -336,7 +336,7 @@ impl Dsv2Dec {
             // zeroed is dsv_dec_init
             dec: Dec([0; DSV2_DEC_SIZE]),
             pos: null_mut(),
-            frame: null_mut(),
+            frames: [null_mut(); HOLD],
         }
     }
 
@@ -345,17 +345,22 @@ impl Dsv2Dec {
     }
 
     pub fn strides(&self) -> [i64; 3] {
-        unsafe { &*self.frame }.planes.map(|p| i64::from(p.stride))
+        unsafe { &*self.frames[0] }
+            .planes
+            .map(|p| i64::from(p.stride))
     }
 
-    fn unref(&mut self) {
-        if !self.frame.is_null() {
-            unsafe { dsv_frame_ref_dec(self.frame) };
+    fn unref(&mut self, i: usize) {
+        let f = unsafe { *self.frames.get_unchecked(i) };
+        if !f.is_null() {
+            unsafe { dsv_frame_ref_dec(f) };
         }
     }
 
-    pub fn dec_next(&mut self) -> [*const u8; 3] {
-        self.unref();
+    // frame of `i` stays alive until its next call
+    pub fn dec_next(&mut self, i: usize) -> [*const u8; 3] {
+        self.unref(i);
+        let f = unsafe { self.frames.as_mut_ptr().add(i) };
         loop {
             let mut n = 0;
             let mut b = Buf {
@@ -363,15 +368,8 @@ impl Dsv2Dec {
                 len: unsafe { packet(self.pos) } as c_uint,
             };
             self.pos = unsafe { self.pos.add(b.len as usize) };
-            match unsafe {
-                dsv_dec(
-                    &raw mut self.dec,
-                    &raw mut b,
-                    &raw mut self.frame,
-                    &raw mut n,
-                )
-            } {
-                0 => return unsafe { &*self.frame }.planes.map(|p| p.data),
+            match unsafe { dsv_dec(&raw mut self.dec, &raw mut b, f, &raw mut n) } {
+                0 => return unsafe { &**f }.planes.map(|p| p.data),
                 3 => {}
                 e => {
                     cold_path();
@@ -385,7 +383,9 @@ impl Dsv2Dec {
 #[cfg(feature = "vship")]
 impl Drop for Dsv2Dec {
     fn drop(&mut self) {
-        self.unref();
+        for i in 0..HOLD {
+            self.unref(i);
+        }
         unsafe { dsv_dec_free(&raw mut self.dec) };
     }
 }

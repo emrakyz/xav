@@ -1,5 +1,3 @@
-#[cfg(feature = "vship")]
-use crate::progs::ProgsTrack;
 use crate::{
     dec::CropCalc,
     pack::{SHIFT_CHUNK, UNPACK_CHUNK, calc_8b_sz, calc_packed_sz},
@@ -13,6 +11,8 @@ use crate::{
         VidInf,
     },
 };
+#[cfg(feature = "vship")]
+use crate::{pack::packed_row_sz, progs::ProgsTrack, vship::BATCH};
 
 #[cfg(feature = "vship")]
 pub struct MetricProgs<'a> {
@@ -64,10 +64,13 @@ pub struct Pipeline {
     pub y_smp: usize,
     pub c_smp: usize,
     pub conv_buf_sz: usize,
-    #[cfg(feature = "vship")]
-    pub unpack_buf_sz: usize,
+    // chunk planes as stored
     #[cfg(feature = "vship")]
     pub met_strides: [i64; 3],
+    #[cfg(feature = "vship")]
+    pub met_off: [usize; 2],
+    #[cfg(feature = "vship")]
+    pub batch: usize,
     pub conv_iters: usize,
     pub unpack_iters: usize,
     pub nv12_y_iters: usize,
@@ -111,13 +114,13 @@ impl Pipeline {
         let conv_buf_sz = if is_raw { 0 } else { enc.frame_sz };
 
         #[cfg(feature = "vship")]
-        let unpack_buf_sz = if is_10b_out { conv_buf_sz } else { 0 };
+        let (y_stride, c_stride) = if is_10b_out {
+            (packed_row_sz(final_w), packed_row_sz(final_w / 2))
+        } else {
+            (met.y_stride, met.c_stride)
+        };
         #[cfg(feature = "vship")]
-        let met_strides = [
-            met.y_stride as i64,
-            met.c_stride as i64,
-            met.c_stride as i64,
-        ];
+        let u_off = y_stride * final_h;
 
         Self {
             final_w,
@@ -132,9 +135,15 @@ impl Pipeline {
             c_smp: final_w / 2,
             conv_buf_sz,
             #[cfg(feature = "vship")]
-            unpack_buf_sz,
+            met_strides: [y_stride as i64, c_stride as i64, c_stride as i64],
             #[cfg(feature = "vship")]
-            met_strides,
+            met_off: [u_off, u_off + c_stride * (final_h / 2)],
+            #[cfg(feature = "vship")]
+            batch: if final_w * final_h > 2560 * 1440 {
+                BATCH / 2
+            } else {
+                BATCH
+            },
             conv_iters: frame_sz / SHIFT_CHUNK,
             unpack_iters: frame_sz / UNPACK_CHUNK,
             nv12_y_iters: met.y_sz / SHIFT_CHUNK,

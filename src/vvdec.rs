@@ -7,7 +7,12 @@ use core::{
     slice::from_raw_parts,
 };
 
-use crate::{Xerr, error::fatal, nal_scan::find_start_code, vship::PinPool};
+use crate::{
+    Xerr,
+    error::fatal,
+    nal_scan::find_start_code,
+    vship::{HOLD, PinPool},
+};
 
 // VVDEC_MAX_NUM_COMPONENT; 1 pool class per plane tagged in handle low bits
 // pinned alloc 64B alignment leaves free
@@ -97,7 +102,7 @@ unsafe extern "C" fn buf_unref(ctx: *mut c_void, handle: *mut c_void) {
 pub struct VvdecDec {
     _pool: Box<PinPool<PLANES>>,
     dec: *mut c_void,
-    frame: *mut Frame,
+    frames: [*mut Frame; HOLD],
     au: Au,
     data: *const u8,
     len: usize,
@@ -122,7 +127,7 @@ impl VvdecDec {
         Ok(Self {
             _pool: pool,
             dec,
-            frame: null_mut(),
+            frames: [null_mut(); HOLD],
             au: unsafe { zeroed() },
             data: null(),
             len: 0,
@@ -143,7 +148,7 @@ impl VvdecDec {
 
     // flush to EOF so the next decode call restarts the decoder state
     fn drain(&mut self) {
-        self.unref();
+        self.unref_all();
         loop {
             let mut f: *mut Frame = null_mut();
             let r = unsafe { vvdec_flush(self.dec, &raw mut f) };
@@ -157,10 +162,17 @@ impl VvdecDec {
         }
     }
 
-    fn unref(&mut self) {
-        if !self.frame.is_null() {
-            unsafe { vvdec_frame_unref(self.dec, self.frame) };
-            self.frame = null_mut();
+    fn unref(&mut self, i: usize) {
+        let f = unsafe { self.frames.get_unchecked_mut(i) };
+        if !f.is_null() {
+            unsafe { vvdec_frame_unref(self.dec, *f) };
+            *f = null_mut();
+        }
+    }
+
+    fn unref_all(&mut self) {
+        for i in 0..HOLD {
+            self.unref(i);
         }
     }
 
@@ -173,7 +185,7 @@ impl VvdecDec {
     }
 
     pub fn strides(&self) -> [i64; 3] {
-        let p = unsafe { &(*self.frame).planes };
+        let p = unsafe { &(*self.frames[0]).planes };
         [
             i64::from(p[0].stride),
             i64::from(p[1].stride),
@@ -181,8 +193,9 @@ impl VvdecDec {
         ]
     }
 
-    pub fn dec_next(&mut self) -> [*const u8; 3] {
-        self.unref();
+    // frame of `i` stays alive until its next call
+    pub fn dec_next(&mut self, i: usize) -> [*const u8; 3] {
+        self.unref(i);
         loop {
             let mut f: *mut Frame = null_mut();
             let r = if self.pos < self.len {
@@ -197,7 +210,7 @@ impl VvdecDec {
             };
 
             if !f.is_null() {
-                self.frame = f;
+                unsafe { *self.frames.get_unchecked_mut(i) = f };
                 let p = unsafe { &(*f).planes };
                 return [
                     p[0].ptr.cast_const(),
@@ -220,7 +233,7 @@ impl VvdecDec {
 
 impl Drop for VvdecDec {
     fn drop(&mut self) {
-        self.unref();
+        self.unref_all();
         unsafe { vvdec_decoder_close(self.dec) };
     }
 }

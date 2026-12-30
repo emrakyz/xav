@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 use alloc::vec::Vec;
+use core::ptr::null;
 #[cfg(any(feature = "x264", feature = "x265"))]
 use core::{
     ffi::{CStr, c_int},
@@ -24,10 +25,9 @@ use crate::{
     dav1d::Dav1dDec,
     error::fatal,
     interp::{fc_spline, lerp, pchip},
-    pack::{xav_unpack_10b, xav_unpack_10b_rem},
     pipeline::{MetricProgs, Pipeline},
     progs::Tracker,
-    vship::VshipProcessor,
+    vship::{BATCH, BATCHES, SLOTS, VshipProcessor},
     worker::WorkPkg,
 };
 
@@ -78,35 +78,35 @@ pub fn make_vvdec(threads: i32, _: u32, _: u32) -> ProbeDec {
 }
 
 #[cfg(any(feature = "x264", feature = "x265"))]
-fn make_annexb(threads: i32, id: c_int, name: &'static CStr) -> ProbeDec {
+fn make_annexb(threads: i32, id: c_int, name: &'static CStr, w: u32, h: u32) -> ProbeDec {
     ProbeDec {
         dav1d: None,
         #[cfg(any(feature = "avm", feature = "svtav2"))]
         dav2d: None,
         #[cfg(feature = "vvenc")]
         vvdec: None,
-        annexb: Some(AnnexbDec::new(threads, id, name).unwrap_or_else(|e| fatal(e))),
+        annexb: Some(AnnexbDec::new(threads, id, name, w, h).unwrap_or_else(|e| fatal(e))),
     }
 }
 
 #[cfg(feature = "x265")]
-pub fn make_hevc(threads: i32, _: u32, _: u32) -> ProbeDec {
-    make_annexb(threads, AV_CODEC_ID_HEVC, c"hevc")
+pub fn make_hevc(threads: i32, w: u32, h: u32) -> ProbeDec {
+    make_annexb(threads, AV_CODEC_ID_HEVC, c"hevc", w, h)
 }
 
 #[cfg(feature = "x264")]
-pub fn make_avc(threads: i32, _: u32, _: u32) -> ProbeDec {
-    make_annexb(threads, AV_CODEC_ID_H264, c"h264")
+pub fn make_avc(threads: i32, w: u32, h: u32) -> ProbeDec {
+    make_annexb(threads, AV_CODEC_ID_H264, c"h264", w, h)
 }
 
 pub fn prep_dav1d(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
-    unsafe { d.dav1d.as_mut().unwrap_unchecked() }.load(&pkg.probe, pkg.frame_cnt);
+    unsafe { d.dav1d.as_mut().unwrap_unchecked() }.load(&pkg.probe);
     pkg.probe.len() as u64
 }
 
 #[cfg(any(feature = "avm", feature = "svtav2"))]
 pub fn prep_dav2d(d: &mut ProbeDec, pkg: &WorkPkg, _: u16, _: f32) -> u64 {
-    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.load(&pkg.probe, pkg.frame_cnt);
+    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.load(&pkg.probe);
     pkg.probe.len() as u64
 }
 
@@ -141,8 +141,8 @@ pub fn pad_probe(probe: &mut Vec<u8>) {
     unsafe { write_bytes(probe.as_mut_ptr().add(n), 0, PAD) };
 }
 
-fn frame_dav1d(d: &mut ProbeDec) -> [*const u8; 3] {
-    unsafe { d.dav1d.as_mut().unwrap_unchecked() }.dec_next()
+fn frame_dav1d(d: &mut ProbeDec, i: usize) -> [*const u8; 3] {
+    unsafe { d.dav1d.as_mut().unwrap_unchecked() }.dec_next(i)
 }
 
 const fn strides_dav1d(d: &ProbeDec) -> [i64; 3] {
@@ -150,8 +150,8 @@ const fn strides_dav1d(d: &ProbeDec) -> [i64; 3] {
 }
 
 #[cfg(any(feature = "avm", feature = "svtav2"))]
-fn frame_dav2d(d: &mut ProbeDec) -> [*const u8; 3] {
-    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.dec_next()
+fn frame_dav2d(d: &mut ProbeDec, i: usize) -> [*const u8; 3] {
+    unsafe { d.dav2d.as_mut().unwrap_unchecked() }.dec_next(i)
 }
 
 #[cfg(any(feature = "avm", feature = "svtav2"))]
@@ -160,8 +160,8 @@ const fn strides_dav2d(d: &ProbeDec) -> [i64; 3] {
 }
 
 #[cfg(feature = "vvenc")]
-fn frame_vvdec(d: &mut ProbeDec) -> [*const u8; 3] {
-    unsafe { d.vvdec.as_mut().unwrap_unchecked() }.dec_next()
+fn frame_vvdec(d: &mut ProbeDec, i: usize) -> [*const u8; 3] {
+    unsafe { d.vvdec.as_mut().unwrap_unchecked() }.dec_next(i)
 }
 
 #[cfg(feature = "vvenc")]
@@ -170,55 +170,13 @@ fn strides_vvdec(d: &ProbeDec) -> [i64; 3] {
 }
 
 #[cfg(any(feature = "x264", feature = "x265"))]
-fn frame_annexb(d: &mut ProbeDec) -> [*const u8; 3] {
-    unsafe { d.annexb.as_mut().unwrap_unchecked() }.dec_next()
+fn frame_annexb(d: &mut ProbeDec, i: usize) -> [*const u8; 3] {
+    unsafe { d.annexb.as_mut().unwrap_unchecked() }.dec_next(i)
 }
 
 #[cfg(any(feature = "x264", feature = "x265"))]
 fn strides_annexb(d: &ProbeDec) -> [i64; 3] {
     unsafe { d.annexb.as_ref().unwrap_unchecked() }.strides()
-}
-
-fn comp_ssimu2(
-    vship: &VshipProcessor,
-    inp_planes: [*const u8; 3],
-    out_planes: [*const u8; 3],
-    inp_strides: [i64; 3],
-    out_strides: [i64; 3],
-) -> f32 {
-    unsafe {
-        vship
-            .comp_ssimu2(inp_planes, out_planes, inp_strides, out_strides)
-            .unwrap_unchecked()
-    }
-}
-
-fn comp_butter(
-    vship: &VshipProcessor,
-    inp_planes: [*const u8; 3],
-    out_planes: [*const u8; 3],
-    inp_strides: [i64; 3],
-    out_strides: [i64; 3],
-) -> f32 {
-    unsafe {
-        vship
-            .comp_butter(inp_planes, out_planes, inp_strides, out_strides)
-            .unwrap_unchecked()
-    }
-}
-
-fn comp_cvvdp(
-    vship: &VshipProcessor,
-    inp_planes: [*const u8; 3],
-    out_planes: [*const u8; 3],
-    inp_strides: [i64; 3],
-    out_strides: [i64; 3],
-) -> f32 {
-    unsafe {
-        vship
-            .comp_cvvdp(inp_planes, out_planes, inp_strides, out_strides)
-            .unwrap_unchecked()
-    }
 }
 
 pub const JOD_A: f32 = 0.043_956_94;
@@ -275,95 +233,121 @@ pub fn interpolate_crf(probes: &[Probe], target: f32, round: u8, sc: &mut Interp
     }
 }
 
-pub struct MetricBufs<'a> {
-    pub unpacked: &'a mut [u8],
-    pub scores: &'a mut Vec<f32>,
-    pub planes: [*const u8; 3],
-}
-
-macro_rules! calc_metric_impl {
-    (
-        $name:ident,
-        $dec:ty,
-        $is_10b:expr,
-        $is_cvvdp:expr,
-        $unpack:expr,
-        $frame:expr,
-        $strides:expr,
-        $compute:expr
-    ) => {
+macro_rules! calc_frames {
+    ($name:ident, $dec:ty, $frame:expr, $strides:expr, $submit:ident, $wait:ident) => {
         pub fn $name(
             pkg: &WorkPkg,
             dec: &mut $dec,
             pipe: &Pipeline,
             vship: &VshipProcessor,
             agg: &Agg,
-            bufs: &mut MetricBufs,
+            scores: &mut Vec<f32>,
             mp: &MetricProgs,
         ) -> f32 {
-            let unpacked_buf = &mut *bufs.unpacked;
-            let scores = &mut *bufs.scores;
-            let planes = bufs.planes;
-            let cvvdp_per_frame = $is_cvvdp && agg.per_frame;
-            if $is_cvvdp {
-                vship.reset_cvvdp();
-            }
-
             scores.clear();
-            let frame_sz = pipe.frame_sz;
+            let n = pkg.frame_cnt;
             let tk = Tracker::new_met(
                 mp.prog,
                 mp.slot,
                 pkg.chnk.idx,
-                pkg.frame_cnt,
+                n,
                 Some((mp.crf, mp.last_score)),
             );
-
-            let (y_sz, cr_off) = (pipe.met.y_sz, pipe.met.cr_off);
-            let in_strides = pipe.met_strides;
+            let [u, v] = pipe.met_off;
             let mut src = pkg.yuv.as_ptr();
-
-            let mut out_strides = [0i64; 3];
+            let mut dis_strides = [0i64; 3];
             let dst = scores.as_mut_ptr();
 
-            macro_rules! process_frame {
-                ($frame_idx: expr,$first: expr) => {{
-                    tk.set($frame_idx + 1);
-
-                    let output_planes = ($frame)(dec);
+            macro_rules! submit {
+                ($i: expr,$first: expr) => {{
+                    let slot = $i % SLOTS;
+                    tk.set($i + 1);
+                    let dis = ($frame)(dec, slot);
                     if $first {
-                        out_strides = ($strides)(dec);
+                        dis_strides = ($strides)(dec);
                     }
-
-                    let input_planes = if $is_10b {
-                        ($unpack)(src, unpacked_buf.as_mut_ptr(), pipe);
-                        planes
-                    } else {
-                        unsafe { [src, src.add(y_sz), src.add(cr_off)] }
-                    };
-                    src = unsafe { src.add(frame_sz) };
-
-                    let score =
-                        ($compute)(vship, input_planes, output_planes, in_strides, out_strides);
-                    unsafe { dst.add($frame_idx).write(score) };
+                    let planes = unsafe { [src, src.add(u), src.add(v)] };
+                    vship.$submit(&planes, &dis, &pipe.met_strides, &dis_strides, slot);
+                    src = unsafe { src.add(pipe.frame_sz) };
                 }};
             }
 
-            process_frame!(0, true);
-            if cvvdp_per_frame {
-                vship.reset_cvvdp_score();
-                for frame_idx in 1..pkg.frame_cnt {
-                    process_frame!(frame_idx, false);
-                    vship.reset_cvvdp_score();
-                }
-            } else {
-                for frame_idx in 1..pkg.frame_cnt {
-                    process_frame!(frame_idx, false);
-                }
+            submit!(0, true);
+            for i in 1..n.min(SLOTS) {
+                submit!(i, false);
+            }
+            for i in SLOTS..n {
+                unsafe { dst.add(i - SLOTS).write(vship.$wait(i % SLOTS)) };
+                submit!(i, false);
+            }
+            for i in n.saturating_sub(SLOTS)..n {
+                unsafe { dst.add(i).write(vship.$wait(i % SLOTS)) };
             }
 
             tk.freeze();
-            unsafe { scores.set_len(pkg.frame_cnt) };
+            unsafe { scores.set_len(n) };
+            (agg.f)(scores, agg.frac)
+        }
+    };
+}
+
+macro_rules! calc_batches {
+    ($name:ident, $dec:ty, $frame:expr, $strides:expr) => {
+        pub fn $name(
+            pkg: &WorkPkg,
+            dec: &mut $dec,
+            pipe: &Pipeline,
+            vship: &VshipProcessor,
+            agg: &Agg,
+            scores: &mut Vec<f32>,
+            mp: &MetricProgs,
+        ) -> f32 {
+            vship.reset_cvvdp();
+            let n = pkg.frame_cnt;
+            let tk = Tracker::new_met(
+                mp.prog,
+                mp.slot,
+                pkg.chnk.idx,
+                n,
+                Some((mp.crf, mp.last_score)),
+            );
+            let [u, v] = pipe.met_off;
+            let mut src = pkg.yuv.as_ptr();
+            let mut dis_strides = [0i64; 3];
+            let mut a = [[null(); 3]; BATCH];
+            let mut b = [[null(); 3]; BATCH];
+            unsafe { scores.set_len(n) };
+
+            let batch = pipe.batch;
+            let cnt = n.div_ceil(batch);
+            for k in 0..cnt {
+                let slot = k % BATCHES;
+                let at = k * batch;
+                if k >= BATCHES {
+                    let i = at - batch * BATCHES;
+                    let dst = unsafe { scores.get_unchecked_mut(i..i + batch) };
+                    vship.wait_cvvdp(agg.per_frame, dst, slot);
+                }
+                let m = batch.min(n - at);
+                for (j, (a, b)) in a.iter_mut().zip(&mut b).take(m).enumerate() {
+                    tk.set(at + j + 1);
+                    *b = ($frame)(dec, slot * batch + j);
+                    *a = unsafe { [src, src.add(u), src.add(v)] };
+                    src = unsafe { src.add(pipe.frame_sz) };
+                }
+                if k == 0 {
+                    dis_strides = ($strides)(dec);
+                }
+                let a = unsafe { a.get_unchecked(..m) };
+                vship.submit_cvvdp(a, &b, &pipe.met_strides, &dis_strides, slot);
+            }
+            for k in cnt.saturating_sub(BATCHES)..cnt {
+                let i = k * batch;
+                let dst = unsafe { scores.get_unchecked_mut(i..n.min(i + batch)) };
+                vship.wait_cvvdp(agg.per_frame, dst, k % BATCHES);
+            }
+
+            tk.freeze();
             (agg.f)(scores, agg.frac)
         }
     };
@@ -446,210 +430,55 @@ fn pct_mean(scores: &[f32], frac: f32) -> f32 {
         / cutoff as f32
 }
 
-macro_rules! make_metric_shapes {
-    (
-        $dec:ty, $compute:expr, $cv:expr, $frame:expr, $str:expr, $b8:ident, $p10:ident, $r10:ident
-    ) => {
-        calc_metric_impl!(
-            $b8,
-            $dec,
-            false,
-            $cv,
-            |_: *const u8, _: *mut u8, _: &Pipeline| (),
-            $frame,
-            $str,
-            $compute
-        );
-        calc_metric_impl!(
-            $p10,
-            $dec,
-            true,
-            $cv,
-            |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
-                xav_unpack_10b(s, d, p.unpack_iters);
-            },
-            $frame,
-            $str,
-            $compute
-        );
-        calc_metric_impl!(
-            $r10,
-            $dec,
-            true,
-            $cv,
-            |s: *const u8, d: *mut u8, p: &Pipeline| unsafe {
-                xav_unpack_10b_rem(s, d, p.final_w, p.final_h);
-            },
-            $frame,
-            $str,
-            $compute
-        );
+macro_rules! make_metrics {
+    ($dec:ty, $frame:expr, $strides:expr, $ss:ident, $bu:ident, $cv:ident) => {
+        calc_frames!($ss, $dec, $frame, $strides, submit_ssimu2, wait_ssimu2);
+        calc_frames!($bu, $dec, $frame, $strides, submit_butter, wait_butter);
+        calc_batches!($cv, $dec, $frame, $strides);
     };
 }
 
-make_metric_shapes!(
+make_metrics!(
     ProbeDec,
-    comp_ssimu2,
-    false,
     frame_dav1d,
     strides_dav1d,
-    calc_ssimu2_8b_dav1d,
-    calc_ssimu2_10b_dav1d,
-    calc_ssimu2_rem_dav1d
-);
-make_metric_shapes!(
-    ProbeDec,
-    comp_butter,
-    false,
-    frame_dav1d,
-    strides_dav1d,
-    calc_butter_8b_dav1d,
-    calc_butter_10b_dav1d,
-    calc_butter_rem_dav1d
-);
-make_metric_shapes!(
-    ProbeDec,
-    comp_cvvdp,
-    true,
-    frame_dav1d,
-    strides_dav1d,
-    calc_cvvdp_8b_dav1d,
-    calc_cvvdp_10b_dav1d,
-    calc_cvvdp_rem_dav1d
-);
-
-#[cfg(any(feature = "avm", feature = "svtav2"))]
-make_metric_shapes!(
-    ProbeDec,
-    comp_ssimu2,
-    false,
-    frame_dav2d,
-    strides_dav2d,
-    calc_ssimu2_8b_dav2d,
-    calc_ssimu2_10b_dav2d,
-    calc_ssimu2_rem_dav2d
+    calc_ssimu2_dav1d,
+    calc_butter_dav1d,
+    calc_cvvdp_dav1d
 );
 #[cfg(any(feature = "avm", feature = "svtav2"))]
-make_metric_shapes!(
+make_metrics!(
     ProbeDec,
-    comp_butter,
-    false,
     frame_dav2d,
     strides_dav2d,
-    calc_butter_8b_dav2d,
-    calc_butter_10b_dav2d,
-    calc_butter_rem_dav2d
-);
-#[cfg(any(feature = "avm", feature = "svtav2"))]
-make_metric_shapes!(
-    ProbeDec,
-    comp_cvvdp,
-    true,
-    frame_dav2d,
-    strides_dav2d,
-    calc_cvvdp_8b_dav2d,
-    calc_cvvdp_10b_dav2d,
-    calc_cvvdp_rem_dav2d
-);
-
-#[cfg(feature = "vvenc")]
-make_metric_shapes!(
-    ProbeDec,
-    comp_ssimu2,
-    false,
-    frame_vvdec,
-    strides_vvdec,
-    calc_ssimu2_8b_vvdec,
-    calc_ssimu2_10b_vvdec,
-    calc_ssimu2_rem_vvdec
+    calc_ssimu2_dav2d,
+    calc_butter_dav2d,
+    calc_cvvdp_dav2d
 );
 #[cfg(feature = "vvenc")]
-make_metric_shapes!(
+make_metrics!(
     ProbeDec,
-    comp_butter,
-    false,
     frame_vvdec,
     strides_vvdec,
-    calc_butter_8b_vvdec,
-    calc_butter_10b_vvdec,
-    calc_butter_rem_vvdec
-);
-#[cfg(feature = "vvenc")]
-make_metric_shapes!(
-    ProbeDec,
-    comp_cvvdp,
-    true,
-    frame_vvdec,
-    strides_vvdec,
-    calc_cvvdp_8b_vvdec,
-    calc_cvvdp_10b_vvdec,
-    calc_cvvdp_rem_vvdec
-);
-
-#[cfg(any(feature = "x264", feature = "x265"))]
-make_metric_shapes!(
-    ProbeDec,
-    comp_ssimu2,
-    false,
-    frame_annexb,
-    strides_annexb,
-    calc_ssimu2_8b_annexb,
-    calc_ssimu2_10b_annexb,
-    calc_ssimu2_rem_annexb
+    calc_ssimu2_vvdec,
+    calc_butter_vvdec,
+    calc_cvvdp_vvdec
 );
 #[cfg(any(feature = "x264", feature = "x265"))]
-make_metric_shapes!(
+make_metrics!(
     ProbeDec,
-    comp_butter,
-    false,
     frame_annexb,
     strides_annexb,
-    calc_butter_8b_annexb,
-    calc_butter_10b_annexb,
-    calc_butter_rem_annexb
-);
-#[cfg(any(feature = "x264", feature = "x265"))]
-make_metric_shapes!(
-    ProbeDec,
-    comp_cvvdp,
-    true,
-    frame_annexb,
-    strides_annexb,
-    calc_cvvdp_8b_annexb,
-    calc_cvvdp_10b_annexb,
-    calc_cvvdp_rem_annexb
-);
-
-#[cfg(feature = "dsv2")]
-make_metric_shapes!(
-    Dsv2Dec,
-    comp_ssimu2,
-    false,
-    Dsv2Dec::dec_next,
-    Dsv2Dec::strides,
-    calc_ssimu2_8b_dsv2,
-    calc_ssimu2_10b_dsv2,
-    calc_ssimu2_rem_dsv2
+    calc_ssimu2_annexb,
+    calc_butter_annexb,
+    calc_cvvdp_annexb
 );
 #[cfg(feature = "dsv2")]
-make_metric_shapes!(
+make_metrics!(
     Dsv2Dec,
-    comp_butter,
-    false,
     Dsv2Dec::dec_next,
     Dsv2Dec::strides,
-    calc_butter_8b_dsv2,
-    calc_butter_10b_dsv2,
-    calc_butter_rem_dsv2
-);
-#[cfg(feature = "dsv2")]
-make_metric_shapes!(
-    Dsv2Dec,
-    comp_cvvdp,
-    true,
-    Dsv2Dec::dec_next,
-    Dsv2Dec::strides,
-    calc_cvvdp_8b_dsv2,
-    calc_cvvdp_10b_dsv2,
-    calc_cvvdp_rem_dsv2
+    calc_ssimu2_dsv2,
+    calc_butter_dsv2,
+    calc_cvvdp_dsv2
 );

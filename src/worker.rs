@@ -10,7 +10,10 @@ use core::{
 
 use crate::chunk::Chunk;
 #[cfg(feature = "vship")]
-use crate::tq::{Interp, Probe};
+use crate::{
+    tq::{Interp, Probe},
+    vship::pin_chnk,
+};
 
 pub struct WorkPkg {
     pub chnk: Chunk,
@@ -24,6 +27,9 @@ pub struct WorkPkg {
     pub tq_state: Option<TQState>,
     #[cfg(feature = "vship")]
     pub armed: bool,
+    // start of `yuv` the gpu reads directly
+    #[cfg(feature = "vship")]
+    pinned: usize,
 }
 
 #[cfg(feature = "vship")]
@@ -99,6 +105,8 @@ impl WorkPkg {
             tq_state: Some(TQState::empty()),
             #[cfg(feature = "vship")]
             armed: false,
+            #[cfg(feature = "vship")]
+            pinned: 0,
         }
     }
 
@@ -124,6 +132,16 @@ impl WorkPkg {
     pub fn fit(&mut self, n: usize) -> *mut u8 {
         unsafe { self.yuv.set_len(n) };
         self.yuv.as_mut_ptr()
+    }
+
+    #[cfg(feature = "vship")]
+    #[inline]
+    pub fn pin(&mut self) {
+        let n = self.yuv.len();
+        if n > self.pinned {
+            cold_path();
+            self.pinned = pin_chnk(self.yuv.as_mut_ptr(), self.pinned, n, self.yuv.capacity());
+        }
     }
 
     #[cold]

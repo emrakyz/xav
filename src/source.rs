@@ -188,7 +188,7 @@ pub struct VidFrame {
     _opaque: *mut c_void,
     _repeat_pict: c_int,
     _sample_rate: c_int,
-    _buf: [*mut c_void; 8],
+    pub buf: [*mut c_void; 8],
     _extended_buf: *mut *mut c_void,
     _nb_extended_buf: c_int,
     _pad2: [u8; 4],
@@ -439,6 +439,35 @@ pub const unsafe fn set_thread_cnt(codec_ctx: *mut c_void, threads: c_int) {
 }
 
 const THREAD_COUNT_OFFSET: usize = 656;
+
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+const OPAQUE_OFFSET: usize = 48;
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+const GET_BUFFER_OFFSET: usize = 408;
+
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+pub type GetBuffer = unsafe extern "C" fn(*mut c_void, *mut VidFrame, c_int) -> c_int;
+
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+#[inline]
+pub const unsafe fn opaque(codec_ctx: *mut c_void) -> *mut c_void {
+    unsafe {
+        codec_ctx
+            .cast::<u8>()
+            .add(OPAQUE_OFFSET)
+            .cast::<*mut c_void>()
+            .read()
+    }
+}
+
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+pub const unsafe fn set_get_buffer(codec_ctx: *mut c_void, f: GetBuffer, ctx: *mut c_void) {
+    unsafe {
+        let p = codec_ctx.cast::<u8>();
+        p.add(GET_BUFFER_OFFSET).cast::<GetBuffer>().write(f);
+        p.add(OPAQUE_OFFSET).cast::<*mut c_void>().write(ctx);
+    }
+}
 
 const unsafe fn set_hw_device_ctx(codec_ctx: *mut c_void, buf_ref: *mut c_void) {
     unsafe {

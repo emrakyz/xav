@@ -60,28 +60,14 @@ use crate::tq::make_avc;
 use crate::tq::make_hevc;
 #[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
 use crate::tq::{
-    calc_butter_8b_annexb, calc_butter_10b_annexb, calc_butter_rem_annexb, calc_cvvdp_8b_annexb,
-    calc_cvvdp_10b_annexb, calc_cvvdp_rem_annexb, calc_ssimu2_8b_annexb, calc_ssimu2_10b_annexb,
-    calc_ssimu2_rem_annexb, pad_probe, prep_annexb,
+    calc_butter_annexb, calc_cvvdp_annexb, calc_ssimu2_annexb, pad_probe, prep_annexb,
 };
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
-use crate::tq::{
-    calc_butter_8b_dav2d, calc_butter_10b_dav2d, calc_butter_rem_dav2d, calc_cvvdp_8b_dav2d,
-    calc_cvvdp_10b_dav2d, calc_cvvdp_rem_dav2d, calc_ssimu2_8b_dav2d, calc_ssimu2_10b_dav2d,
-    calc_ssimu2_rem_dav2d, make_dav2d, prep_dav2d,
-};
+use crate::tq::{calc_butter_dav2d, calc_cvvdp_dav2d, calc_ssimu2_dav2d, make_dav2d, prep_dav2d};
 #[cfg(all(feature = "dsv2", feature = "vship"))]
-use crate::tq::{
-    calc_butter_8b_dsv2, calc_butter_10b_dsv2, calc_butter_rem_dsv2, calc_cvvdp_8b_dsv2,
-    calc_cvvdp_10b_dsv2, calc_cvvdp_rem_dsv2, calc_ssimu2_8b_dsv2, calc_ssimu2_10b_dsv2,
-    calc_ssimu2_rem_dsv2, make_dsv2, prep_dsv2,
-};
+use crate::tq::{calc_butter_dsv2, calc_cvvdp_dsv2, calc_ssimu2_dsv2, make_dsv2, prep_dsv2};
 #[cfg(all(feature = "vvenc", feature = "vship"))]
-use crate::tq::{
-    calc_butter_8b_vvdec, calc_butter_10b_vvdec, calc_butter_rem_vvdec, calc_cvvdp_8b_vvdec,
-    calc_cvvdp_10b_vvdec, calc_cvvdp_rem_vvdec, calc_ssimu2_8b_vvdec, calc_ssimu2_10b_vvdec,
-    calc_ssimu2_rem_vvdec, make_vvdec, prep_vvdec,
-};
+use crate::tq::{calc_butter_vvdec, calc_cvvdp_vvdec, calc_ssimu2_vvdec, make_vvdec, prep_vvdec};
 #[cfg(all(feature = "x264", feature = "vship"))]
 use crate::x264::x264_crf;
 #[cfg(all(feature = "x265", feature = "vship"))]
@@ -128,11 +114,10 @@ use crate::{
     pipeline::MetricProgs,
     thread::{PHandle, pspawn},
     tq::{
-        Agg, MetricBufs, Probe, calc_butter_8b_dav1d, calc_butter_10b_dav1d, calc_butter_rem_dav1d,
-        calc_cvvdp_8b_dav1d, calc_cvvdp_10b_dav1d, calc_cvvdp_rem_dav1d, calc_ssimu2_8b_dav1d,
-        calc_ssimu2_10b_dav1d, calc_ssimu2_rem_dav1d, interpolate_crf, make_dav1d, prep_dav1d,
+        Agg, Probe, calc_butter_dav1d, calc_cvvdp_dav1d, calc_ssimu2_dav1d, interpolate_crf,
+        make_dav1d, prep_dav1d,
     },
-    vship::{Disp, PinnedBuf, VshipProcessor, init_device},
+    vship::{Disp, VshipProcessor},
     worker::TQState,
 };
 #[cfg(feature = "vship")]
@@ -1241,20 +1226,6 @@ macro_rules! make_metric_loop {
             .unwrap_or_else(|e| fatal(e));
             let mut d = ($mk_dec)(ctx.threads, w, h);
             let mut scores: Vec<f32> = Vec::with_capacity(MAX_CHNK_FRAMES);
-            let mut unpacked_buf =
-                PinnedBuf::new(ctx.pipe.unpack_buf_sz).unwrap_or_else(|e| fatal(e));
-            // 8 bit never unpacks & PinnedBuf::new(0) dangles
-            let planes = if ctx.pipe.unpack_buf_sz == 0 {
-                [null(); 3]
-            } else {
-                let b = unpacked_buf.as_ptr();
-                unsafe { [b, b.add(ctx.pipe.met.y_sz), b.add(ctx.pipe.met.cr_off)] }
-            };
-            let mut bufs = MetricBufs {
-                unpacked: &mut unpacked_buf,
-                scores: &mut scores,
-                planes,
-            };
             let mut enc_path = OutPath::new(ctx.work_dir, ctx.ext);
             let metric_slot = ctx.worker_cnt + worker_id;
 
@@ -1284,6 +1255,7 @@ macro_rules! make_metric_loop {
                 let crf = tq_st.last_crf;
                 let last_score = tq_st.probes.last().map(|probe| probe.score);
 
+                pkg.pin();
                 let probe_sz = ($prep)(&mut d, &pkg, pkg.chnk.idx, crf);
                 unsafe { pkg.tq_state.as_mut().unwrap_unchecked() }
                     .probe_szs
@@ -1295,7 +1267,7 @@ macro_rules! make_metric_loop {
                     crf,
                     last_score,
                 };
-                let score = ($calc)(&pkg, &mut d, ctx.pipe, &vship, ctx.agg, &mut bufs, &mp);
+                let score = ($calc)(&pkg, &mut d, ctx.pipe, &vship, ctx.agg, &mut scores, &mp);
 
                 ($retain)(pkg, score);
 
@@ -1344,34 +1316,16 @@ macro_rules! make_metric_group {
         $prep:expr,
         $retain:expr,
         $output:expr,
-        $ss8:ident,
-        $c_ss8:expr,
-        $ss10:ident,
-        $c_ss10:expr,
-        $ssr:ident,
-        $c_ssr:expr,
-        $bu8:ident,
-        $c_bu8:expr,
-        $bu10:ident,
-        $c_bu10:expr,
-        $bur:ident,
-        $c_bur:expr,
-        $cv8:ident,
-        $c_cv8:expr,
-        $cv10:ident,
-        $c_cv10:expr,
-        $cvr:ident,
-        $c_cvr:expr
+        $ss:ident,
+        $c_ss:expr,
+        $bu:ident,
+        $c_bu:expr,
+        $cv:ident,
+        $c_cv:expr
     ) => {
-        make_metric_loop!($ss8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ss8);
-        make_metric_loop!($ss10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ss10);
-        make_metric_loop!($ssr, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ssr);
-        make_metric_loop!($bu8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bu8);
-        make_metric_loop!($bu10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bu10);
-        make_metric_loop!($bur, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bur);
-        make_metric_loop!($cv8, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cv8);
-        make_metric_loop!($cv10, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cv10);
-        make_metric_loop!($cvr, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cvr);
+        make_metric_loop!($ss, $q, $d10, $mk_dec, $prep, $retain, $output, $c_ss);
+        make_metric_loop!($bu, $q, $d10, $mk_dec, $prep, $retain, $output, $c_bu);
+        make_metric_loop!($cv, $q, $d10, $mk_dec, $prep, $retain, $output, $c_cv);
     };
 }
 
@@ -1383,24 +1337,12 @@ make_metric_group!(
     prep_dav1d,
     retain_swap,
     output_bytes,
-    met_d_ss_8b,
-    calc_ssimu2_8b_dav1d,
-    met_d_ss_10b,
-    calc_ssimu2_10b_dav1d,
-    met_d_ss_rem,
-    calc_ssimu2_rem_dav1d,
-    met_d_bu_8b,
-    calc_butter_8b_dav1d,
-    met_d_bu_10b,
-    calc_butter_10b_dav1d,
-    met_d_bu_rem,
-    calc_butter_rem_dav1d,
-    met_d_cv_8b,
-    calc_cvvdp_8b_dav1d,
-    met_d_cv_10b,
-    calc_cvvdp_10b_dav1d,
-    met_d_cv_rem,
-    calc_cvvdp_rem_dav1d
+    met_d_ss,
+    calc_ssimu2_dav1d,
+    met_d_bu,
+    calc_butter_dav1d,
+    met_d_cv,
+    calc_cvvdp_dav1d
 );
 #[cfg(feature = "vship")]
 make_metric_group!(
@@ -1410,24 +1352,12 @@ make_metric_group!(
     prep_dav1d,
     retain_noop,
     output_probe,
-    met_da_ss_8b,
-    calc_ssimu2_8b_dav1d,
-    met_da_ss_10b,
-    calc_ssimu2_10b_dav1d,
-    met_da_ss_rem,
-    calc_ssimu2_rem_dav1d,
-    met_da_bu_8b,
-    calc_butter_8b_dav1d,
-    met_da_bu_10b,
-    calc_butter_10b_dav1d,
-    met_da_bu_rem,
-    calc_butter_rem_dav1d,
-    met_da_cv_8b,
-    calc_cvvdp_8b_dav1d,
-    met_da_cv_10b,
-    calc_cvvdp_10b_dav1d,
-    met_da_cv_rem,
-    calc_cvvdp_rem_dav1d
+    met_da_ss,
+    calc_ssimu2_dav1d,
+    met_da_bu,
+    calc_butter_dav1d,
+    met_da_cv,
+    calc_cvvdp_dav1d
 );
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 make_metric_group!(
@@ -1437,24 +1367,12 @@ make_metric_group!(
     prep_dav2d,
     retain_swap,
     output_bytes,
-    met_e_ss_8b,
-    calc_ssimu2_8b_dav2d,
-    met_e_ss_10b,
-    calc_ssimu2_10b_dav2d,
-    met_e_ss_rem,
-    calc_ssimu2_rem_dav2d,
-    met_e_bu_8b,
-    calc_butter_8b_dav2d,
-    met_e_bu_10b,
-    calc_butter_10b_dav2d,
-    met_e_bu_rem,
-    calc_butter_rem_dav2d,
-    met_e_cv_8b,
-    calc_cvvdp_8b_dav2d,
-    met_e_cv_10b,
-    calc_cvvdp_10b_dav2d,
-    met_e_cv_rem,
-    calc_cvvdp_rem_dav2d
+    met_e_ss,
+    calc_ssimu2_dav2d,
+    met_e_bu,
+    calc_butter_dav2d,
+    met_e_cv,
+    calc_cvvdp_dav2d
 );
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 make_metric_group!(
@@ -1464,24 +1382,12 @@ make_metric_group!(
     prep_dav2d,
     retain_noop,
     output_probe,
-    met_ea_ss_8b,
-    calc_ssimu2_8b_dav2d,
-    met_ea_ss_10b,
-    calc_ssimu2_10b_dav2d,
-    met_ea_ss_rem,
-    calc_ssimu2_rem_dav2d,
-    met_ea_bu_8b,
-    calc_butter_8b_dav2d,
-    met_ea_bu_10b,
-    calc_butter_10b_dav2d,
-    met_ea_bu_rem,
-    calc_butter_rem_dav2d,
-    met_ea_cv_8b,
-    calc_cvvdp_8b_dav2d,
-    met_ea_cv_10b,
-    calc_cvvdp_10b_dav2d,
-    met_ea_cv_rem,
-    calc_cvvdp_rem_dav2d
+    met_ea_ss,
+    calc_ssimu2_dav2d,
+    met_ea_bu,
+    calc_butter_dav2d,
+    met_ea_cv,
+    calc_cvvdp_dav2d
 );
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
@@ -1491,24 +1397,12 @@ make_metric_group!(
     prep_vvdec,
     retain_swap,
     output_bytes,
-    met_v_ss_8b,
-    calc_ssimu2_8b_vvdec,
-    met_v_ss_10b,
-    calc_ssimu2_10b_vvdec,
-    met_v_ss_rem,
-    calc_ssimu2_rem_vvdec,
-    met_v_bu_8b,
-    calc_butter_8b_vvdec,
-    met_v_bu_10b,
-    calc_butter_10b_vvdec,
-    met_v_bu_rem,
-    calc_butter_rem_vvdec,
-    met_v_cv_8b,
-    calc_cvvdp_8b_vvdec,
-    met_v_cv_10b,
-    calc_cvvdp_10b_vvdec,
-    met_v_cv_rem,
-    calc_cvvdp_rem_vvdec
+    met_v_ss,
+    calc_ssimu2_vvdec,
+    met_v_bu,
+    calc_butter_vvdec,
+    met_v_cv,
+    calc_cvvdp_vvdec
 );
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 make_metric_group!(
@@ -1518,24 +1412,12 @@ make_metric_group!(
     prep_vvdec,
     retain_noop,
     output_probe,
-    met_va_ss_8b,
-    calc_ssimu2_8b_vvdec,
-    met_va_ss_10b,
-    calc_ssimu2_10b_vvdec,
-    met_va_ss_rem,
-    calc_ssimu2_rem_vvdec,
-    met_va_bu_8b,
-    calc_butter_8b_vvdec,
-    met_va_bu_10b,
-    calc_butter_10b_vvdec,
-    met_va_bu_rem,
-    calc_butter_rem_vvdec,
-    met_va_cv_8b,
-    calc_cvvdp_8b_vvdec,
-    met_va_cv_10b,
-    calc_cvvdp_10b_vvdec,
-    met_va_cv_rem,
-    calc_cvvdp_rem_vvdec
+    met_va_ss,
+    calc_ssimu2_vvdec,
+    met_va_bu,
+    calc_butter_vvdec,
+    met_va_cv,
+    calc_cvvdp_vvdec
 );
 #[cfg(all(feature = "vship", feature = "dsv2"))]
 make_metric_group!(
@@ -1545,24 +1427,12 @@ make_metric_group!(
     prep_dsv2,
     retain_swap,
     output_bytes,
-    met_s_ss_8b,
-    calc_ssimu2_8b_dsv2,
-    met_s_ss_10b,
-    calc_ssimu2_10b_dsv2,
-    met_s_ss_rem,
-    calc_ssimu2_rem_dsv2,
-    met_s_bu_8b,
-    calc_butter_8b_dsv2,
-    met_s_bu_10b,
-    calc_butter_10b_dsv2,
-    met_s_bu_rem,
-    calc_butter_rem_dsv2,
-    met_s_cv_8b,
-    calc_cvvdp_8b_dsv2,
-    met_s_cv_10b,
-    calc_cvvdp_10b_dsv2,
-    met_s_cv_rem,
-    calc_cvvdp_rem_dsv2
+    met_s_ss,
+    calc_ssimu2_dsv2,
+    met_s_bu,
+    calc_butter_dsv2,
+    met_s_cv,
+    calc_cvvdp_dsv2
 );
 #[cfg(all(feature = "vship", feature = "dsv2"))]
 make_metric_group!(
@@ -1572,24 +1442,12 @@ make_metric_group!(
     prep_dsv2,
     retain_noop,
     output_probe,
-    met_sa_ss_8b,
-    calc_ssimu2_8b_dsv2,
-    met_sa_ss_10b,
-    calc_ssimu2_10b_dsv2,
-    met_sa_ss_rem,
-    calc_ssimu2_rem_dsv2,
-    met_sa_bu_8b,
-    calc_butter_8b_dsv2,
-    met_sa_bu_10b,
-    calc_butter_10b_dsv2,
-    met_sa_bu_rem,
-    calc_butter_rem_dsv2,
-    met_sa_cv_8b,
-    calc_cvvdp_8b_dsv2,
-    met_sa_cv_10b,
-    calc_cvvdp_10b_dsv2,
-    met_sa_cv_rem,
-    calc_cvvdp_rem_dsv2
+    met_sa_ss,
+    calc_ssimu2_dsv2,
+    met_sa_bu,
+    calc_butter_dsv2,
+    met_sa_cv,
+    calc_cvvdp_dsv2
 );
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
@@ -1599,24 +1457,12 @@ make_metric_group!(
     prep_annexb,
     retain_swap,
     output_bytes,
-    met_h_ss_8b,
-    calc_ssimu2_8b_annexb,
-    met_h_ss_10b,
-    calc_ssimu2_10b_annexb,
-    met_h_ss_rem,
-    calc_ssimu2_rem_annexb,
-    met_h_bu_8b,
-    calc_butter_8b_annexb,
-    met_h_bu_10b,
-    calc_butter_10b_annexb,
-    met_h_bu_rem,
-    calc_butter_rem_annexb,
-    met_h_cv_8b,
-    calc_cvvdp_8b_annexb,
-    met_h_cv_10b,
-    calc_cvvdp_10b_annexb,
-    met_h_cv_rem,
-    calc_cvvdp_rem_annexb
+    met_h_ss,
+    calc_ssimu2_annexb,
+    met_h_bu,
+    calc_butter_annexb,
+    met_h_cv,
+    calc_cvvdp_annexb
 );
 #[cfg(all(feature = "vship", feature = "x265"))]
 make_metric_group!(
@@ -1626,24 +1472,12 @@ make_metric_group!(
     prep_annexb,
     retain_noop,
     output_probe,
-    met_ha_ss_8b,
-    calc_ssimu2_8b_annexb,
-    met_ha_ss_10b,
-    calc_ssimu2_10b_annexb,
-    met_ha_ss_rem,
-    calc_ssimu2_rem_annexb,
-    met_ha_bu_8b,
-    calc_butter_8b_annexb,
-    met_ha_bu_10b,
-    calc_butter_10b_annexb,
-    met_ha_bu_rem,
-    calc_butter_rem_annexb,
-    met_ha_cv_8b,
-    calc_cvvdp_8b_annexb,
-    met_ha_cv_10b,
-    calc_cvvdp_10b_annexb,
-    met_ha_cv_rem,
-    calc_cvvdp_rem_annexb
+    met_ha_ss,
+    calc_ssimu2_annexb,
+    met_ha_bu,
+    calc_butter_annexb,
+    met_ha_cv,
+    calc_cvvdp_annexb
 );
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
@@ -1653,24 +1487,12 @@ make_metric_group!(
     prep_annexb,
     retain_swap,
     output_bytes,
-    met_a_ss_8b,
-    calc_ssimu2_8b_annexb,
-    met_a_ss_10b,
-    calc_ssimu2_10b_annexb,
-    met_a_ss_rem,
-    calc_ssimu2_rem_annexb,
-    met_a_bu_8b,
-    calc_butter_8b_annexb,
-    met_a_bu_10b,
-    calc_butter_10b_annexb,
-    met_a_bu_rem,
-    calc_butter_rem_annexb,
-    met_a_cv_8b,
-    calc_cvvdp_8b_annexb,
-    met_a_cv_10b,
-    calc_cvvdp_10b_annexb,
-    met_a_cv_rem,
-    calc_cvvdp_rem_annexb
+    met_a_ss,
+    calc_ssimu2_annexb,
+    met_a_bu,
+    calc_butter_annexb,
+    met_a_cv,
+    calc_cvvdp_annexb
 );
 #[cfg(all(feature = "vship", feature = "x264"))]
 make_metric_group!(
@@ -1680,185 +1502,155 @@ make_metric_group!(
     prep_annexb,
     retain_noop,
     output_probe,
-    met_aa_ss_8b,
-    calc_ssimu2_8b_annexb,
-    met_aa_ss_10b,
-    calc_ssimu2_10b_annexb,
-    met_aa_ss_rem,
-    calc_ssimu2_rem_annexb,
-    met_aa_bu_8b,
-    calc_butter_8b_annexb,
-    met_aa_bu_10b,
-    calc_butter_10b_annexb,
-    met_aa_bu_rem,
-    calc_butter_rem_annexb,
-    met_aa_cv_8b,
-    calc_cvvdp_8b_annexb,
-    met_aa_cv_10b,
-    calc_cvvdp_10b_annexb,
-    met_aa_cv_rem,
-    calc_cvvdp_rem_annexb
+    met_aa_ss,
+    calc_ssimu2_annexb,
+    met_aa_bu,
+    calc_butter_annexb,
+    met_aa_cv,
+    calc_cvvdp_annexb
 );
 
 #[cfg(feature = "vship")]
 #[cold]
-fn by_shape(
-    inf: &VidInf,
-    pipe: &Pipeline,
-    b8: MetricLoopFn,
-    p10: MetricLoopFn,
-    rem: MetricLoopFn,
-) -> MetricLoopFn {
-    if !inf.is_10b {
-        b8
-    } else if unpack_exact(pipe) {
-        p10
+const fn dav1d_loop(tq: &TQCtx) -> MetricLoopFn {
+    if tq.use_butter {
+        met_d_bu
+    } else if tq.use_cvvdp {
+        met_d_cv
     } else {
-        rem
+        met_d_ss
     }
 }
 
 #[cfg(feature = "vship")]
 #[cold]
-fn dav1d_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn dav1d_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_d_bu_8b, met_d_bu_10b, met_d_bu_rem)
+        met_da_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_d_cv_8b, met_d_cv_10b, met_d_cv_rem)
+        met_da_cv
     } else {
-        by_shape(inf, pipe, met_d_ss_8b, met_d_ss_10b, met_d_ss_rem)
-    }
-}
-
-#[cfg(feature = "vship")]
-#[cold]
-fn dav1d_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
-    if tq.use_butter {
-        by_shape(inf, pipe, met_da_bu_8b, met_da_bu_10b, met_da_bu_rem)
-    } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_da_cv_8b, met_da_cv_10b, met_da_cv_rem)
-    } else {
-        by_shape(inf, pipe, met_da_ss_8b, met_da_ss_10b, met_da_ss_rem)
+        met_da_ss
     }
 }
 
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 #[cold]
-fn dav2d_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn dav2d_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_e_bu_8b, met_e_bu_10b, met_e_bu_rem)
+        met_e_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_e_cv_8b, met_e_cv_10b, met_e_cv_rem)
+        met_e_cv
     } else {
-        by_shape(inf, pipe, met_e_ss_8b, met_e_ss_10b, met_e_ss_rem)
+        met_e_ss
     }
 }
 
 #[cfg(all(feature = "vship", any(feature = "avm", feature = "svtav2")))]
 #[cold]
-fn dav2d_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn dav2d_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_ea_bu_8b, met_ea_bu_10b, met_ea_bu_rem)
+        met_ea_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_ea_cv_8b, met_ea_cv_10b, met_ea_cv_rem)
+        met_ea_cv
     } else {
-        by_shape(inf, pipe, met_ea_ss_8b, met_ea_ss_10b, met_ea_ss_rem)
+        met_ea_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 #[cold]
-fn vvdec_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn vvdec_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_v_bu_8b, met_v_bu_10b, met_v_bu_rem)
+        met_v_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_v_cv_8b, met_v_cv_10b, met_v_cv_rem)
+        met_v_cv
     } else {
-        by_shape(inf, pipe, met_v_ss_8b, met_v_ss_10b, met_v_ss_rem)
+        met_v_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "vvenc"))]
 #[cold]
-fn vvdec_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn vvdec_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_va_bu_8b, met_va_bu_10b, met_va_bu_rem)
+        met_va_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_va_cv_8b, met_va_cv_10b, met_va_cv_rem)
+        met_va_cv
     } else {
-        by_shape(inf, pipe, met_va_ss_8b, met_va_ss_10b, met_va_ss_rem)
+        met_va_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "x265"))]
 #[cold]
-fn hevc_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn hevc_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_h_bu_8b, met_h_bu_10b, met_h_bu_rem)
+        met_h_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_h_cv_8b, met_h_cv_10b, met_h_cv_rem)
+        met_h_cv
     } else {
-        by_shape(inf, pipe, met_h_ss_8b, met_h_ss_10b, met_h_ss_rem)
+        met_h_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "x265"))]
 #[cold]
-fn hevc_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn hevc_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_ha_bu_8b, met_ha_bu_10b, met_ha_bu_rem)
+        met_ha_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_ha_cv_8b, met_ha_cv_10b, met_ha_cv_rem)
+        met_ha_cv
     } else {
-        by_shape(inf, pipe, met_ha_ss_8b, met_ha_ss_10b, met_ha_ss_rem)
+        met_ha_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "x264"))]
 #[cold]
-fn avc_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn avc_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_a_bu_8b, met_a_bu_10b, met_a_bu_rem)
+        met_a_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_a_cv_8b, met_a_cv_10b, met_a_cv_rem)
+        met_a_cv
     } else {
-        by_shape(inf, pipe, met_a_ss_8b, met_a_ss_10b, met_a_ss_rem)
+        met_a_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "x264"))]
 #[cold]
-fn avc_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn avc_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_aa_bu_8b, met_aa_bu_10b, met_aa_bu_rem)
+        met_aa_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_aa_cv_8b, met_aa_cv_10b, met_aa_cv_rem)
+        met_aa_cv
     } else {
-        by_shape(inf, pipe, met_aa_ss_8b, met_aa_ss_10b, met_aa_ss_rem)
+        met_aa_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "dsv2"))]
 #[cold]
-fn dsv2_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn dsv2_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_s_bu_8b, met_s_bu_10b, met_s_bu_rem)
+        met_s_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_s_cv_8b, met_s_cv_10b, met_s_cv_rem)
+        met_s_cv
     } else {
-        by_shape(inf, pipe, met_s_ss_8b, met_s_ss_10b, met_s_ss_rem)
+        met_s_ss
     }
 }
 
 #[cfg(all(feature = "vship", feature = "dsv2"))]
 #[cold]
-fn dsv2_alt_loop(tq: &TQCtx, inf: &VidInf, pipe: &Pipeline) -> MetricLoopFn {
+const fn dsv2_alt_loop(tq: &TQCtx) -> MetricLoopFn {
     if tq.use_butter {
-        by_shape(inf, pipe, met_sa_bu_8b, met_sa_bu_10b, met_sa_bu_rem)
+        met_sa_bu
     } else if tq.use_cvvdp {
-        by_shape(inf, pipe, met_sa_cv_8b, met_sa_cv_10b, met_sa_cv_rem)
+        met_sa_cv
     } else {
-        by_shape(inf, pipe, met_sa_ss_8b, met_sa_ss_10b, met_sa_ss_rem)
+        met_sa_ss
     }
 }
 
@@ -1869,40 +1661,34 @@ type TqLogFn = fn(&Path, &Path, &VidInf, &str);
 #[cfg(feature = "vship")]
 #[cold]
 #[inline(never)]
-fn resolve_metric_loop(
-    encoder: Encoder,
-    use_alt: bool,
-    tq: &TQCtx,
-    inf: &VidInf,
-    pipe: &Pipeline,
-) -> (MetricLoopFn, TqLogFn) {
+fn resolve_metric_loop(encoder: Encoder, use_alt: bool, tq: &TQCtx) -> (MetricLoopFn, TqLogFn) {
     match (encoder, use_alt) {
         #[cfg(feature = "svtav2")]
-        (SvtAv2, false) => (dav2d_loop(tq, inf, pipe), write_tq_log::<true>),
+        (SvtAv2, false) => (dav2d_loop(tq), write_tq_log::<true>),
         #[cfg(feature = "svtav2")]
-        (SvtAv2, true) => (dav2d_alt_loop(tq, inf, pipe), write_tq_log::<true>),
+        (SvtAv2, true) => (dav2d_alt_loop(tq), write_tq_log::<true>),
         #[cfg(feature = "avm")]
-        (Avm, false) => (dav2d_loop(tq, inf, pipe), write_tq_log::<true>),
+        (Avm, false) => (dav2d_loop(tq), write_tq_log::<true>),
         #[cfg(feature = "avm")]
-        (Avm, true) => (dav2d_alt_loop(tq, inf, pipe), write_tq_log::<true>),
+        (Avm, true) => (dav2d_alt_loop(tq), write_tq_log::<true>),
         #[cfg(feature = "vvenc")]
-        (Vvenc, false) => (vvdec_loop(tq, inf, pipe), write_tq_log::<false>),
+        (Vvenc, false) => (vvdec_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "vvenc")]
-        (Vvenc, true) => (vvdec_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        (Vvenc, true) => (vvdec_alt_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "x265")]
-        (X265, false) => (hevc_loop(tq, inf, pipe), write_tq_log::<false>),
+        (X265, false) => (hevc_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "x265")]
-        (X265, true) => (hevc_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        (X265, true) => (hevc_alt_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "x264")]
-        (X264, false) => (avc_loop(tq, inf, pipe), write_tq_log::<false>),
+        (X264, false) => (avc_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "x264")]
-        (X264, true) => (avc_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        (X264, true) => (avc_alt_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "dsv2")]
-        (Dsv2, false) => (dsv2_loop(tq, inf, pipe), write_tq_log::<false>),
+        (Dsv2, false) => (dsv2_loop(tq), write_tq_log::<false>),
         #[cfg(feature = "dsv2")]
-        (Dsv2, true) => (dsv2_alt_loop(tq, inf, pipe), write_tq_log::<false>),
-        (_, false) => (dav1d_loop(tq, inf, pipe), write_tq_log::<false>),
-        (_, true) => (dav1d_alt_loop(tq, inf, pipe), write_tq_log::<false>),
+        (Dsv2, true) => (dsv2_alt_loop(tq), write_tq_log::<false>),
+        (_, false) => (dav1d_loop(tq), write_tq_log::<false>),
+        (_, true) => (dav1d_alt_loop(tq), write_tq_log::<false>),
     }
 }
 
@@ -2200,10 +1986,7 @@ fn enc_tq<const S: bool>(
         worker_cnt: args.worker,
     };
 
-    init_device().unwrap_or_else(|e| fatal(e));
-
-    let (metric_loop, tq_log) =
-        resolve_metric_loop(sc.encoder, sc.use_alt_param, &sc.tq_ctx, sc.inf, sc.pipe);
+    let (metric_loop, tq_log) = resolve_metric_loop(sc.encoder, sc.use_alt_param, &sc.tq_ctx);
     let metric_workers = spawn_tq_metric(metric_loop, args.metric_worker, &met, &dec.coord, &sc);
 
     let workers = spawn_tq_encoders(&dec.enc, &met, &sc);

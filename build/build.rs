@@ -91,19 +91,6 @@ fn triple(path: &str, key: &str, parts: [&str; 3]) -> Option<String> {
     }
 }
 
-#[cfg(all(feature = "vship", feature = "cuda"))]
-fn cuda_ver(src: &str) -> String {
-    field(
-        &format!("{src}/cuda/include/cuda_runtime_api.h"),
-        "#define CUDART_VERSION",
-    )
-    .and_then(|v| v.parse::<u32>().ok())
-    .map_or_else(
-        || "unknown".to_owned(),
-        |n| format!("{}.{}.{}", n / 1000, n % 1000 / 10, n % 10),
-    )
-}
-
 #[cfg(all(feature = "vship", not(windows)))]
 fn mesa() -> Option<String> {
     [
@@ -515,6 +502,36 @@ fn check_dsv2_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
         .ok_or_else(|| "dsv2 public struct layout changed: update src/dsv2.rs".into())
 }
 
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+const FFMPEG_LAYOUT: &str = r#"#include <stddef.h>
+#include <libavcodec/avcodec.h>
+#define AT(T,f,n) _Static_assert(offsetof(T,f)==n,"")
+AT(AVCodecContext,opaque,OPAQUE_OFFSET);
+AT(AVCodecContext,get_buffer2,GET_BUFFER_OFFSET);
+AT(AVFrame,linesize,64);
+AT(AVFrame,extended_data,96);
+AT(AVFrame,buf,184);
+"#;
+
+#[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+fn check_ffmpeg_layout(dir: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    println!("cargo:rerun-if-changed=src/source.rs");
+    let mut src = FFMPEG_LAYOUT.to_owned();
+    for k in ["OPAQUE_OFFSET", "GET_BUFFER_OFFSET"] {
+        let v = field("src/source.rs", &format!("const {k}: usize ="))
+            .ok_or_else(|| format!("src/source.rs: {k} not found"))?;
+        src = src.replace(k, v.trim_end_matches(';'));
+    }
+    Command::new("clang")
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(format!("-I{dir}/install/include"))
+        .arg(&src_file("ffmpeg_layout.c", &src)?)
+        .status()
+        .is_ok_and(|s| s.success())
+        .then_some(())
+        .ok_or_else(|| "ffmpeg public struct layout changed: update src/source.rs".into())
+}
+
 fn src_file(name: &str, src: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     let probe = format!("{}/{name}", env::var("OUT_DIR")?);
     fs::write(&probe, src)?;
@@ -668,21 +685,15 @@ fn stamp_versions(home: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
             &vship,
         );
 
-        #[cfg(feature = "cuda")]
-        println!("cargo:rustc-env=XAV_V_CUDA={}", cuda_ver(&src));
-
-        #[cfg(not(feature = "cuda"))]
-        {
-            let vk = format!("{src}/vulkan/Vulkan-Loader");
-            stamp(
-                "VULKAN",
-                field(
-                    &format!("{vk}/CMakeLists.txt"),
-                    "project(VULKAN_LOADER VERSION",
-                ),
-                &vk,
-            );
-        }
+        let vk = format!("{src}/vulkan/Vulkan-Loader");
+        stamp(
+            "VULKAN",
+            field(
+                &format!("{vk}/CMakeLists.txt"),
+                "project(VULKAN_LOADER VERSION",
+            ),
+            &vk,
+        );
 
         println!("cargo:rustc-env=XAV_V_GPU={}", gpu());
     }
@@ -880,6 +891,9 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     };
 
+    #[cfg(all(feature = "vship", any(feature = "x264", feature = "x265")))]
+    check_ffmpeg_layout(&format!("{home}/.local/src/FFmpeg"))?;
+
     let ff = format!("{home}/.local/src/FFmpeg/install/lib");
     let ff_pgo = stage_dir("FFmpeg", &lib("avcodec"), "/install/lib");
     if ff_pgo != ff {
@@ -898,7 +912,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     println!("cargo:rustc-link-lib=static=avutil");
     println!("cargo:rustc-link-lib=static=dav1d");
 
-    #[cfg(not(feature = "cuda"))]
+    #[cfg(any(feature = "vship", not(feature = "cuda")))]
     {
         println!("cargo:rustc-link-search=native={home}/.local/src/vulkan/install/lib");
         println!("cargo:rustc-link-lib=static=vulkan");
@@ -1063,19 +1077,6 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
         println!("cargo:rustc-link-search=native={vship_dir}");
         println!("cargo:rustc-link-lib=static=vship");
-
-        #[cfg(feature = "cuda")]
-        {
-            fd_static_libs(
-                &[
-                    format!("{home}/.local/src/cuda/lib"),
-                    format!("{home}/.local/src/cuda/lib/x64"),
-                ],
-                &lib("cudart_static"),
-            );
-            println!("cargo:rustc-link-lib=static=cudart_static");
-            println!("cargo:rustc-link-lib=dylib=cuda");
-        }
     }
 
     #[cfg(any(
