@@ -16,7 +16,7 @@ use crate::{
     error::Xerr,
     sys::{
         MADV_NOHUGEPAGE, MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE, close,
-        io_uring_enter, io_uring_register, io_uring_setup, madvise, mmap, munmap,
+        io_uring_enter, io_uring_register, io_uring_setup, madvise, mmap, munmap, pwrite,
     },
 };
 
@@ -335,19 +335,15 @@ struct Slot {
 }
 
 pub struct RingWriter {
-    ring: Ring,
+    ring: Option<Ring>, // None: io_uring missing or switched off, writes are pwrite
+    fd: i32,
     bufs: Vec<AlignedBuf>,
     slots: Vec<Slot>,
 }
 
 impl RingWriter {
     pub fn new(out_fd: i32, n_bufs: usize, cap: usize) -> Result<Self, Xerr> {
-        let ring = Ring::new(STREAM_QD, true)?;
-        let fds = [out_fd];
-        let r = unsafe { register(ring.fd, IORING_REGISTER_FILES, fds.as_ptr().cast(), 1) };
-        if r < 0 {
-            return Err(format!("IORING_REGISTER_FILES failed (errno {})", -r).into());
-        }
+        let ring = Self::fixed_ring(out_fd).ok();
         let bufs = repeat_with(|| AlignedBuf::new(cap))
             .take(n_bufs)
             .collect::<Result<Vec<_>, _>>()?;
@@ -358,11 +354,43 @@ impl RingWriter {
         })
         .take(n_bufs)
         .collect();
-        Ok(Self { ring, bufs, slots })
+        Ok(Self {
+            ring,
+            fd: out_fd,
+            bufs,
+            slots,
+        })
     }
 
-    fn push(&self, user_data: u64, off: u64, addr: u64, len: u32) -> Result<(), Xerr> {
-        let r = &self.ring;
+    fn fixed_ring(out_fd: i32) -> Result<Ring, Xerr> {
+        let ring = Ring::new(STREAM_QD, true)?;
+        let fds = [out_fd];
+        let r = unsafe { register(ring.fd, IORING_REGISTER_FILES, fds.as_ptr().cast(), 1) };
+        if r < 0 {
+            return Err(format!("IORING_REGISTER_FILES failed (errno {})", -r).into());
+        }
+        Ok(ring)
+    }
+
+    fn write_now(&self, idx: usize, off: u64, len: u32) -> Result<(), Xerr> {
+        const EINTR: isize = -4;
+        let len = len as usize;
+        let mut done = 0;
+        while done < len {
+            let src = unsafe { self.bufs[idx].ptr.add(done) };
+            let n = pwrite(self.fd, src, len - done, off as i64 + done as i64);
+            if n == EINTR {
+                continue;
+            }
+            if n <= 0 {
+                return Err(format!("write failed (errno {})", -n).into());
+            }
+            done += n as usize;
+        }
+        Ok(())
+    }
+
+    fn push(r: &Ring, user_data: u64, off: u64, addr: u64, len: u32) -> Result<(), Xerr> {
         let tail = unsafe { (*r.sq_tail).load(Relaxed) };
         let slot = (tail & r.sq_ring_mask) as usize;
         unsafe {
@@ -374,18 +402,22 @@ impl RingWriter {
     }
 
     fn reap(&mut self, block: bool) -> Result<(), Xerr> {
+        // pwrite leaves nothing in flight
+        let Some(ref ring) = self.ring else {
+            return Ok(());
+        };
         if block {
-            self.ring.submit_and_wait(0, 1)?;
+            ring.submit_and_wait(0, 1)?;
         }
-        let mask = self.ring.cq_ring_mask;
-        let mut head = unsafe { (*self.ring.cq_head).load(Relaxed) };
-        let ctail = unsafe { (*self.ring.cq_tail).load(Acquire) };
+        let mask = ring.cq_ring_mask;
+        let mut head = unsafe { (*ring.cq_head).load(Relaxed) };
+        let ctail = unsafe { (*ring.cq_tail).load(Acquire) };
         while head != ctail {
-            let cqe = unsafe { &*self.ring.cqes.add((head & mask) as usize) };
+            let cqe = unsafe { &*ring.cqes.add((head & mask) as usize) };
             let (ud, res) = (cqe.user_data, cqe.res);
             head = head.wrapping_add(1);
             if res < 0 {
-                unsafe { (*self.ring.cq_head).store(head, Release) };
+                unsafe { (*ring.cq_head).store(head, Release) };
                 return Err(format!("io_uring write failed (errno {})", -res).into());
             }
             let slot = &mut self.slots[ud as usize];
@@ -393,10 +425,10 @@ impl RingWriter {
             if slot.acked < slot.len {
                 let (off, acked, len) = (slot.off, slot.acked, slot.len);
                 let addr = self.bufs[ud as usize].ptr as u64 + u64::from(acked);
-                self.push(ud, off + u64::from(acked), addr, len - acked)?;
+                Self::push(ring, ud, off + u64::from(acked), addr, len - acked)?;
             }
         }
-        unsafe { (*self.ring.cq_head).store(head, Release) };
+        unsafe { (*ring.cq_head).store(head, Release) };
         Ok(())
     }
 
@@ -414,9 +446,12 @@ impl RingWriter {
     }
 
     pub fn submit(&mut self, idx: usize, off: u64, len: u32) -> Result<(), Xerr> {
+        let Some(ref ring) = self.ring else {
+            return self.write_now(idx, off, len);
+        };
         self.slots[idx] = Slot { off, len, acked: 0 };
         let addr = self.bufs[idx].ptr as u64;
-        self.push(idx as u64, off, addr, len)
+        Self::push(ring, idx as u64, off, addr, len)
     }
 
     pub fn drain(&mut self) -> Result<(), Xerr> {
