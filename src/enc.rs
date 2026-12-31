@@ -1013,6 +1013,7 @@ pub struct TQCtx {
     qp_max: f32,
     bound_step: f32,
     grid: f32,
+    dir: f32,
     use_butter: bool,
     use_cvvdp: bool,
     pub txt: &'static str,
@@ -1030,6 +1031,8 @@ impl TQCtx {
             qp_max: q[1],
             bound_step: step,
             grid: 1.0 / step,
+            // butter score rises with crf
+            dir: if target < 8.0 { -1.0 } else { 1.0 },
             use_butter: target < 8.0,
             use_cvvdp: target > 8.0 && target <= 10.0,
             txt,
@@ -1277,7 +1280,7 @@ macro_rules! make_metric_loop {
                     || tq_state
                         .probes
                         .iter()
-                        .any(|p| (p.crf - crf) * (p.score - score) >= 0.0)
+                        .any(|p| (p.crf - crf) * (p.score - score) * ctx.tq_ctx.dir >= 0.0)
                     || ctx.tq_ctx.up_bounds(tq_state, score);
 
                 tq_state.probes.push(Probe { crf, score });
